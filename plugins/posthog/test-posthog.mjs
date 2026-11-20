@@ -16,15 +16,16 @@ assert.equal(config.provider.posthog.name, "PostHog")
 assert.equal(config.provider.posthog.npm, "@ai-sdk/openai-compatible")
 assert.equal(config.provider.posthog.api, "https://ai-gateway.us.posthog.com/v1")
 // the gateway's catalogue, minus the models Desktop's own app blocks
-assert.equal(Object.keys(config.provider.posthog.models).length, 25)
+assert.equal(Object.keys(config.provider.posthog.models).length, 29)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].limit.context, 1000000)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].api.npm, "@ai-sdk/anthropic")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].api.npm, "@ai-sdk/openai-compatible")
-// the four the gateway serves without a paid plan, and no others
+// the five the gateway serves without a paid plan, and no others
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].name, "GLM-5.2")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].free, true)
 assert.equal(config.provider.posthog.models["deepseek-ai/deepseek-v4-flash-0731"].free, true)
 assert.equal(config.provider.posthog.models["moonshotai/kimi-k3"].free, true)
+assert.equal(config.provider.posthog.models["moonshotai/kimi-k3.1-pro"].free, true)
 assert.equal(config.provider.posthog.models["zai-org/glm-5.3-flash"].free, true)
 assert.equal(config.provider.posthog.models["claude-opus-5"].free, false)
 assert.equal(config.provider.posthog.models["gpt-5.5"].free, false)
@@ -126,20 +127,27 @@ assert.equal(I.npmOf("zai-org/glm-5.2", []), "@ai-sdk/openai-compatible")
 // is on no GPT model's, which the gateway answers "does not support 'max'")
 assert.equal(I.levelsOf("claude-opus-5").join(","), "low,medium,high,xhigh,max")
 assert.equal(I.levelsOf("claude-opus-4-5").join(","), "low,medium,high")
-// Sonnet 4.6 takes max but not xhigh
-assert.equal(I.levelsOf("claude-sonnet-4-6").join(","), "low,medium,high,max")
+// Sonnet 4.6 takes the plain three; the catalog dropped its max
+assert.equal(I.levelsOf("claude-sonnet-4-6").join(","), "low,medium,high")
 assert.equal(I.levelsOf("gpt-5").join(","), "minimal,low,medium,high")
 assert.equal(I.levelsOf("gpt-5.5").join(","), "low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-5.6-sol").join(","), "none,low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-6.1-sol").join(","), "low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-6-sol").join(","), "none,low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-6-astra").join(","), "low,medium,high,xhigh")
+// the gpt-6.2 pair refuses none, minimal and max alike (probed)
+assert.equal(I.levelsOf("gpt-6.2-sol").join(","), "low,medium,high,xhigh")
+assert.equal(I.levelsOf("gpt-6.2-astra").join(","), "low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-5").includes("none"), false)
 // GLM takes two depths, not the ladder
 assert.deepEqual(I.levelsOf("zai-org/glm-5.3-flash"), ["high", "max"])
 assert.deepEqual(I.levelsOf("zai-org/glm-5.2"), ["high", "max"])
-// Kimi and DeepSeek reason, but expose no depth to pick
+// Kimi K3 and DeepSeek V4 Flash expose no depth to pick
 assert.deepEqual(I.levelsOf("moonshotai/kimi-k3"), [])
+// Kimi K3.1 Pro validates the effort against its own literals, "ultra" among
+// them; that rung is magpie's Codex switch, so it is not published
+assert.equal(I.levelsOf("moonshotai/kimi-k3.1-pro").join(","), "none,minimal,low,medium,high,xhigh,max")
+assert.equal(I.levelsOf("moonshotai/kimi-k3.1-pro").includes("ultra"), false)
 assert.deepEqual(I.levelsOf("deepseek-ai/deepseek-v4-flash-0731"), [])
 // 1017-fast takes the gateway's whole ladder, and "none" really stops it thinking:
 // measured 0 reasoning tokens at "none", 73-145 at low..max. Desktop's catalog lists
@@ -206,6 +214,7 @@ assert.equal(I.costOf("gpt-5", { prompt_tokens: 1000000, prompt_tokens_details: 
 // the window is what a prompt and its reply share; Kimi's backend rejects a sum
 // over it, so its reply is half the window. Everything else takes its window.
 assert.equal(I.outputOf("moonshotai/kimi-k3", 1048576), 524288)
+assert.equal(I.outputOf("moonshotai/kimi-k3.1-pro", 1048576), 524288)
 assert.equal(I.outputOf("zai-org/glm-5.2", 262144), 262144)
 assert.equal(I.outputOf("zai-org/glm-5.3-flash", 1000000), 1000000)
 assert.equal(I.outputOf("deepseek-ai/deepseek-v4-flash-0731", 1048000), 1048000)
@@ -467,7 +476,7 @@ assert.equal(await I.signedIn(client, async () => ({ type: "oauth", refresh: "ph
 
 // ---- the hooks, without a sign-in --------------------------------------------
 const models = await hooks.provider.models({ id: "posthog" }, { auth: undefined })
-assert.equal(Object.keys(models).length, 25)
+assert.equal(Object.keys(models).length, 29)
 const anon = await hooks.auth.usage(async () => undefined)
 assert.equal(anon.error, "not signed in")
 assert.equal(hooks.auth.loader(async () => undefined) instanceof Promise, true)

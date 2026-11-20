@@ -108,6 +108,7 @@ const PRODUCT_MODELS = [
   "zai-org/glm-5.3",
   "zai-org/glm-5.3-flash",
   "moonshotai/kimi-k3",
+  "moonshotai/kimi-k3.1-pro",
   "deepseek-ai/deepseek-v4-flash-0731",
   "deepseek-ai/deepseek-v4.1-flash-1017-fast",
   "claude-opus-4-7",
@@ -116,6 +117,7 @@ const PRODUCT_MODELS = [
   "claude-opus-5-5",
   "claude-fable-5",
   "claude-fable-5-1",
+  "claude-fable-5-2",
   "claude-sonnet-5-5",
   "claude-sonnet-5",
   "claude-sonnet-4-6",
@@ -127,6 +129,8 @@ const PRODUCT_MODELS = [
   "gpt-6-astra",
   "gpt-6-sol",
   "gpt-6.1-sol",
+  "gpt-6.2-sol",
+  "gpt-6.2-astra",
   "gpt-6-luna",
   "gpt-5.4",
 ]
@@ -140,6 +144,7 @@ const FREE_TIER = new Set([
   "zai-org/glm-5.2",
   "deepseek-ai/deepseek-v4-flash-0731",
   "moonshotai/kimi-k3",
+  "moonshotai/kimi-k3.1-pro",
   "zai-org/glm-5.3-flash",
 ])
 const FREE_TIER_LIST = [...new Set([...FREE_TIER].map((id) => id.replace(/^@cf\//, "")))].join(", ")
@@ -174,6 +179,7 @@ const BLOCKED = new Set([
 const FALLBACK = [
   ["claude-fable-5", 1000000, "0.00001", "0.00005", "0.000001", "0.0000125"],
   ["claude-fable-5-1", 1000000, "0.00001", "0.00005", "0.00000025", "0.0000125"],
+  ["claude-fable-5-2", 1000000, "0.000008", "0.00004", "0.0000002", "0.00001"],
   ["claude-opus-4-7", 1000000, "0.000005", "0.000025", "0.0000005", "0.00000625"],
   ["claude-opus-4-8", 1000000, "0.000005", "0.000025", "0.0000005", "0.00000625"],
   ["claude-opus-5", 1000000, "0.000005", "0.000025", "0.0000005", "0.00000625"],
@@ -191,10 +197,13 @@ const FALLBACK = [
   ["gpt-6-luna", 1050000, "0.0000001", "0.0000005", "0.00000001", "0.000000125"],
   ["gpt-6-sol", 1050000, "0.000002", "0.00001", "0.0000002", "0.0000025"],
   ["gpt-6.1-sol", 1050000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
+  ["gpt-6.2-sol", 1050000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
+  ["gpt-6.2-astra", 1050000, "0.000008", "0.00004", "0.0000004", "0.00001"],
   ["zai-org/glm-5.2", 262144, "0.0000014", "0.0000044", "0.00000026", null],
   ["zai-org/glm-5.3", 1000000, "0.0000014", "0.0000044", "0.00000014", null],
   ["zai-org/glm-5.3-flash", 1000000, "0.00000015", "0.0000005", "0.00000003", null],
   ["moonshotai/kimi-k3", 1048576, "0.000003", "0.000015", "0.0000003", null],
+  ["moonshotai/kimi-k3.1-pro", 1048576, "0.000002", "0.00001", "0.0000002", "0.000002"],
   ["deepseek-ai/deepseek-v4-flash-0731", 1048000, "0.00000013", "0.00000026", "0.000000028", null],
   ["deepseek-ai/deepseek-v4.1-flash-1017-fast", 1048000, "0.0000006", "0.0000024", "0.000000014", null],
 ]
@@ -207,6 +216,7 @@ const NAMES = {
   "zai-org/glm-5.3": "GLM-5.3",
   "zai-org/glm-5.3-flash": "GLM-5.3 Flash",
   "moonshotai/kimi-k3": "Kimi K3",
+  "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro",
   "deepseek-ai/deepseek-v4-flash-0731": "DeepSeek V4 Flash",
   "deepseek-ai/deepseek-v4.1-flash-1017-fast": "DeepSeek V4.1 Flash Fast",
   "gpt-5": "GPT-5",
@@ -231,12 +241,17 @@ const STANDARD = ["low", "medium", "high"]
 const THROUGH_MAX = [...STANDARD, "xhigh", "max"]
 const THROUGH_XHIGH = [...STANDARD, "xhigh"]
 // the GPT-5.6 / GPT-6 Sol / GPT-6 Luna families also take "none", which turns
-// thinking off; gpt-6-astra, gpt-6.1-sol and gpt-5 refuse it
+// thinking off; gpt-6-astra, gpt-6.1-sol, the gpt-6.2 pair and gpt-5 refuse it
 const NONE_THROUGH_XHIGH = ["none", ...THROUGH_XHIGH]
 // and "none" with the whole ladder: deepseek-v4.1-flash-1017-fast turns
 // thinking off at "none" (0 reasoning tokens, measured) and takes the rest
 const NONE_THROUGH_MAX = ["none", ...THROUGH_MAX]
 const GLM = ["high", "max"]
+// Kimi takes the whole ladder and "none", and an "ultra" besides. That one is
+// left off: magpie reads it as Codex's Ultra and turns its subagent routing on
+// for any model whose levels contain it (internal/provider/models.go:
+// `e.AgentsV2 = slices.Contains(e.Efforts, "ultra")`), which Kimi is not part of.
+const KIMI = ["none", "minimal", ...THROUGH_MAX]
 
 // One table for both an id and its family: [match, levels, exact]. An exact row
 // answers only that id; every other row answers the ids that start with it, the
@@ -256,18 +271,20 @@ const LADDERS = [
   ["gpt-6-sol", NONE_THROUGH_XHIGH],
   ["gpt-6-luna", NONE_THROUGH_XHIGH],
   ["gpt-6.1-sol", THROUGH_XHIGH],
-  // Claude: 4.5 is the odd one out, and Sonnet 4.6 takes `max` without `xhigh`
+  ["gpt-6.2", THROUGH_XHIGH],
+  // Claude: 4.5 and Sonnet 4.6 take the plain three; the rest go through max
   ["claude-opus-4-5", STANDARD, true],
   ["claude-opus-4", THROUGH_MAX],
   ["claude-opus-5", THROUGH_MAX],
   ["claude-fable-5", THROUGH_MAX],
-  ["claude-sonnet-4-6", [...STANDARD, "max"], true],
+  ["claude-sonnet-4-6", STANDARD, true],
   ["claude-sonnet-5", THROUGH_MAX],
   // GLM takes two depths, not the ladder; the gateway serves 5.2 under two ids
   ["zai-org/glm", GLM],
   ["@cf/zai-org/glm", GLM],
   // the open-weight pairs differ from each other, so neither is a family
   ["moonshotai/kimi-k3", [], true],
+  ["moonshotai/kimi-k3.1-pro", KIMI, true],
   ["deepseek-ai/deepseek-v4-flash-0731", [], true],
   ["deepseek-ai/deepseek-v4.1-flash-1017-fast", NONE_THROUGH_MAX, true],
 ]
@@ -318,7 +335,7 @@ const visionOf = (id) => /^(claude|gpt|gemini|zai-org\/glm|deepseek-ai\/|moonsho
 // whole window 400s once a prompt is in it; half the window is what Kimi takes.
 // Every other model takes its window, which is what a client asks for when it is
 // told the window alone.
-const OUTPUTS = { "moonshotai/kimi-k3": 524288 }
+const OUTPUTS = { "moonshotai/kimi-k3": 524288, "moonshotai/kimi-k3.1-pro": 524288 }
 
 // outputOf is a model's reply limit as a client is told it: the cap above, its
 // window otherwise, never more than the window.

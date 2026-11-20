@@ -89,28 +89,29 @@ Kimi (`moonshotai/*`). Each family was measured against the real gateway with a 
 one answered the color, and DeepSeek's `prompt_tokens` rose with the image attached (155 vs 40
 text-only), so the pixels reach the model rather than being dropped.
 
-**Free tier.** A free-plan credential may call exactly four models —
+**Free tier.** A free-plan credential may call exactly five models —
 `zai-org/glm-5.2`, `deepseek-ai/deepseek-v4-flash-0731`, `moonshotai/kimi-k3`,
-`zai-org/glm-5.3-flash` — and those are marked `free` on a free plan, so magpie badges them, and
-its free-only filter picks them. Every other model stays listed with `free` off: asking for one on
-a free plan answers 403 `model_not_allowed`, which the card explains, naming what the free tier does
-serve.
+`moonshotai/kimi-k3.1-pro`, `zai-org/glm-5.3-flash` — and those are marked `free` on a free plan, so
+magpie badges them, and its free-only filter picks them. Every other model stays listed with `free`
+off: asking for one on a free plan answers 403 `model_not_allowed`, which the card explains, naming
+what the free tier does serve.
 
 **That list is an allow-list, not an exemption.** `FREE_TIER_MODELS` in
 `products/tasks/backend/logic/services/gateway_model_pin.py` is read in one place —
 `desktop_gateway_token.plan_allowed_models`, which returns it for a free plan and
 `DESKTOP_AGENT_MODELS` for a paid one. Nothing consults it for billing. What bills is the Go
 gateway's per-token cost, taken from litellm's map (`model_cost_service.py`, bridged by
-`model_cost_overrides.py`), and all four carry non-zero prices:
+`model_cost_overrides.py`), and all five carry non-zero prices:
 
 | model | input / token | output / token |
 |---|---|---|
 | `zai-org/glm-5.2` | `1.4e-6` | `4.4e-6` |
 | `zai-org/glm-5.3-flash` | `1.5e-7` | `5e-7` |
 | `moonshotai/kimi-k3` | `3e-6` | `1.5e-5` |
+| `moonshotai/kimi-k3.1-pro` | `2e-6` | `1e-5` |
 | `deepseek-ai/deepseek-v4-flash-0731` | `1.3e-7` | `2.6e-7` |
 
-So on a **paid** plan those four bill like every other model, and none of them is marked `free`
+So on a **paid** plan those five bill like every other model, and none of them is marked `free`
 here — `free` means "no cost to the plan's allowance", which is true of nothing a paid credential
 calls.
 
@@ -120,14 +121,14 @@ off the gateway rather than copied from Desktop's catalog:
 
 | Model | Ladder |
 |---|---|
-| Opus 4.6 and up, Fable 5 / 5.1, Sonnet 5 / 5.5 | `low` `medium` `high` `xhigh` `max` |
-| Sonnet 4.6 | `low` `medium` `high` `max` (no `xhigh`) |
-| Opus 4.5 | `low` `medium` `high` |
+| Opus 4.6 and up, Fable 5 / 5.1 / 5.2, Sonnet 5 / 5.5 | `low` `medium` `high` `xhigh` `max` |
+| Sonnet 4.6, Opus 4.5 | `low` `medium` `high` |
 | GPT-5, GPT-5 mini | `minimal` `low` `medium` `high` |
-| GPT-5.4, GPT-5.5, GPT-6 Astra, GPT-6.1 Sol | `low` `medium` `high` `xhigh` |
+| GPT-5.4, GPT-5.5, GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Sol / Astra | `low` `medium` `high` `xhigh` |
 | GPT-5.6 Sol / Terra / Luna, GPT-6 Sol, GPT-6 Luna | `none` `low` `medium` `high` `xhigh` |
 | GLM family | `high` `max` |
 | DeepSeek V4.1 Flash Fast | `none` `low` `medium` `high` `xhigh` `max` |
+| Kimi K3.1 Pro | `none` `minimal` `low` `medium` `high` `xhigh` `max` |
 | Kimi K3, DeepSeek V4 Flash | none — no effort control |
 
 Desktop's catalog offers `max` to every GPT model; the gateway answers `Unsupported value:
@@ -136,6 +137,11 @@ Desktop's catalog offers `max` to every GPT model; the gateway answers `Unsuppor
 `output_config.effort: Input should be 'low', 'medium', 'high', 'xhigh' or 'max'` — so it is on
 none either. `none` is on the three families that take it and turns thinking off; the older GPTs
 answer `does not support 'none' with this model`.
+
+Kimi K3.1 Pro also accepts an `ultra` rung (`literal['none','minimal','low','medium','high','xhigh',
+'ultra','max']`), which is left off: magpie reads `ultra` as Codex's Ultra and switches its subagent
+routing on for any model whose levels contain it (`models.go`: `e.AgentsV2 =
+slices.Contains(e.Efforts, "ultra")`), and Kimi is not a Codex model.
 
 A level reaches the model under the key its API reads it from: the Messages API takes an effort as
 `output_config.effort`, which its AI SDK package sets from `effort`, while the OpenAI-shaped APIs
