@@ -294,13 +294,20 @@ const LADDERS = [
 // none otherwise. Claude is absent on purpose — an unnamed Claude model yields
 // no depths, which is what keeps an effort off a model PostHog never gave one.
 function levelsOf(id) {
-  for (const [match, levels, exact] of LADDERS) if (exact && match === id) return levels
   let best = null
+  let longest = 0
   for (const [match, levels, exact] of LADDERS) {
-    if (!exact && id.startsWith(match) && (!best || match.length > best[0])) best = [match, levels]
+    if (exact) {
+      // an exact row answers its own id alone, and wins wherever it sits
+      if (match === id) return levels
+      continue
+    }
+    if (match.length > longest && id.startsWith(match)) {
+      best = levels
+      longest = match.length
+    }
   }
-  if (best) return best[1]
-  return id.startsWith("gpt-") ? STANDARD : []
+  return best ?? (id.startsWith("gpt-") ? STANDARD : [])
 }
 
 // ---- which shape a model is spoken to with -----------------------------------
@@ -453,6 +460,8 @@ async function listen() {
       return { server, port }
     } catch (err) {
       lastErr = err
+      // a port someone else holds: close the handle so the next one can try
+      server.close(() => {})
     }
   }
   throw new Error(
@@ -525,12 +534,23 @@ async function browserSignIn(inputs) {
   let settle
   const code = new Promise((resolve) => (settle = resolve))
   let done = false
+  // one exit: the timer, the answer and an abandoned sign-in all stop the
+  // listener here, so the port is never held past the flow that wanted it
+  const shutdown = () => {
+    clearTimeout(timer)
+    // close() releases the listening socket at once, which is the port; the
+    // browser's keep-alive connection is left to finish the page it was sent
+    server.close()
+  }
   const finish = (v) => {
     if (done) return
     done = true
     settle(v)
   }
-  const timer = setTimeout(() => finish({ error: "timed out" }), CALLBACK_TIMEOUT_MS)
+  const timer = setTimeout(() => {
+    finish({ error: "timed out" })
+    shutdown()
+  }, CALLBACK_TIMEOUT_MS)
 
   server.on("request", (req, res) => {
     const url = new URL(req.url ?? "/", `http://localhost:${port}`)
@@ -580,8 +600,7 @@ async function browserSignIn(inputs) {
       } catch (e) {
         return { type: "failed", error: e?.message ?? String(e) }
       } finally {
-        clearTimeout(timer)
-        server.close()
+        shutdown()
       }
     },
   }
@@ -608,7 +627,11 @@ function renew(a, save) {
     r = (async () => {
       const env = await token(region, { grant_type: "refresh_token", refresh_token: a.refresh })
       const next = saved(region, env)
-      renewed.set(key, { next, at: Date.now() })
+      // a spent refresh token's answer is worth a minute, and every rotation
+      // adds a key: drop the ones that have aged out
+      const now = Date.now()
+      for (const [spentKey, was] of renewed) if (now - was.at >= KEEP_RENEWED_MS) renewed.delete(spentKey)
+      renewed.set(key, { next, at: now })
       await save?.(next)
       return next
     })().finally(() => renewing.delete(key))
@@ -681,7 +704,8 @@ function serverExpiry(res, started, expiresAt) {
   if (!Number.isFinite(at)) return NaN
   const header = Date.parse(res.headers.get("date") ?? "")
   if (!Number.isFinite(header)) return at
-  return at - (header + (Date.now() - started) / 2 - Date.now())
+  const now = Date.now()
+  return at - (header + (now - started) / 2 - now)
 }
 
 // The mint's answer, as this plugin holds it. `expiresAt` is epoch ms on this
@@ -772,7 +796,7 @@ async function gatewayFor(s, stale = false) {
   if (was?.value && now - was.mintedAt < MINT_MIN_INTERVAL_MS) {
     if (!stale) return was.value
     throw Object.assign(
-      new Error("PostHog's gateway refused this token and a new one was minted moments ago; retry in a few seconds"),
+      new Error("PostHog's gateway refused this token and a mint was already tried moments ago; retry in a few seconds"),
       { signIn: "kept", throttled: true },
     )
   }
@@ -830,7 +854,7 @@ const capOf = (options) => {
 // list once models() has read it, the fallback table until then.
 const PRICES = new Map(
   FALLBACK.map(([id, , prompt, completion, read, write]) => [
-    id,
+    id.toLowerCase(),
     { input: price(prompt), output: price(completion), read: price(read), write: price(write) },
   ]),
 )
@@ -863,8 +887,10 @@ const LONG_CONTEXT = {
 // this wrong double-charges: 6313 input of which 6272 cached is $0.00123 on
 // gpt-5, not the $0.00868 a cache counted twice would bill.
 function costOf(id, u) {
-  const p = PRICES.get(String(id ?? "").toLowerCase())
-  if (!p || !u) return 0
+  if (!u) return 0
+  const key = String(id ?? "").toLowerCase()
+  const p = PRICES.get(key)
+  if (!p) return 0
   const details = u.prompt_tokens_details ?? u.input_tokens_details ?? null
   const insideCached = Number(details?.cached_tokens) || 0
   const insideWritten = Number(details?.cache_write_tokens) || 0
@@ -872,7 +898,7 @@ function costOf(id, u) {
   const besideWritten = Number(u.cache_creation_input_tokens) || 0
   const prompt = Number(u.prompt_tokens ?? u.input_tokens) || 0
   const output = Number(u.completion_tokens ?? u.output_tokens) || 0
-  const tier = LONG_CONTEXT[String(id ?? "").toLowerCase()]
+  const tier = LONG_CONTEXT[key]
   const r = tier && prompt > tier.over ? tier.rates : p
   const fresh = Math.max(0, prompt - insideCached - insideWritten)
   // a cache write costs more than a plain prompt token; where the gateway quotes
@@ -898,7 +924,9 @@ const usedOf = (m) => (m ? m.server + m.since : 0)
 function noted(key, usedUsd) {
   const m = spent.get(key) ?? blank()
   if (Number.isFinite(usedUsd)) {
-    m.since = Math.max(0, m.since - Math.max(0, usedUsd - m.server))
+    // a reading below the last one is a new billing period: what was spent here
+    // belongs to the one that closed, and would otherwise hold the new ceiling
+    m.since = usedUsd < m.server ? 0 : Math.max(0, m.since - (usedUsd - m.server))
     m.server = usedUsd
   }
   m.at = Date.now()
@@ -938,10 +966,18 @@ function lastUsage(text) {
   let at = text.length
   while ((at = text.lastIndexOf('"usage"', at - 1)) >= 0) {
     const u = jsonAt(text, text.indexOf("{", at))
-    if (u) return u
+    // a reply's own prose can carry the word "usage" and an object after it;
+    // only one with a token count is the usage the gateway reports. The Messages
+    // API's closing delta carries output_tokens alone, so any of the four counts.
+    if (u && (u.prompt_tokens !== undefined || u.input_tokens !== undefined || u.completion_tokens !== undefined || u.output_tokens !== undefined)) return u
   }
   return null
 }
+
+// How much of a stream's end is kept to find its usage object. The tail is
+// trimmed back to this only once it passes twice this, so a long reply is not
+// copied whole on every chunk.
+const TAIL = 8192
 
 // metered passes a reply through unchanged and adds what it cost to the meter,
 // from the usage it reports at its end: a streamed reply's last chunk, or the
@@ -966,7 +1002,8 @@ function metered(res, id, add) {
   const scan = new TransformStream({
     transform(chunk, ctrl) {
       ctrl.enqueue(chunk)
-      tail = (tail + dec.decode(chunk, { stream: true })).slice(-8192)
+      tail += dec.decode(chunk, { stream: true })
+      if (tail.length > TAIL * 2) tail = tail.slice(-TAIL)
     },
     flush() {
       // drain the decoder's pending bytes, so a stream that ends on a chunk
@@ -1047,20 +1084,23 @@ const modelIn = (body) => {
 // backend reports it moving or tripped — which today it never does.
 function usageOf(body, meter = {}) {
   const u = body ?? {}
+  const until = ISO(u?.billing_period_end)
   const out = {
     plan: u?.is_pro ? "Pro" : u?.code_usage_subscribed ? "Desktop" : "Free",
     windows: [],
-    ...(ISO(u?.billing_period_end) ? { until: ISO(u.billing_period_end) } : {}),
+    ...(until ? { until } : {}),
   }
   const limit = (name, w) => {
     if (!w || typeof w !== "object") return
     const moved = Number(w.used_percent) > 0 || w.exceeded === true
     if (!moved) return
+    const resetsAt = ISO(w.reset_at)
+    const secs = w.resets_in_seconds
     out.windows.push({
       name,
       used: Math.max(0, Number(w.used_percent) || 0),
-      ...(ISO(w.reset_at) ? { resetsAt: ISO(w.reset_at) } : {}),
-      ...(Number.isFinite(w.resets_in_seconds) ? { resetSecs: Math.max(0, Math.round(w.resets_in_seconds)) } : {}),
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(Number.isFinite(secs) ? { resetSecs: Math.max(0, Math.round(secs)) } : {}),
     })
   }
   const credits = u?.ai_credits
@@ -1084,7 +1124,7 @@ function usageOf(body, meter = {}) {
       amount: Math.round(usedUsd / USD_PER_CREDIT),
       limit: ceiling,
       unit: "credits",
-      ...(ISO(u?.billing_period_end) ? { resetsAt: ISO(u.billing_period_end) } : {}),
+      ...(until ? { resetsAt: until } : {}),
     })
   }
   limit("Burst", u.burst)
@@ -1161,11 +1201,10 @@ function repair(body, why) {
     } else {
       delete v[param]
     }
-  } else if (!param && /reasoning_effort/i.test(message)) {
-    // an effort the model has no rung for: left to the caller, who is offered
-    // the ladder (levelsOf), not mended into another depth behind its back
-    return null
   } else {
+    // a parameter the model names and has none of, or an effort it has no rung
+    // for: the caller's to fix — levelsOf offers it the ladder — rather than
+    // mended into another value behind its back
     return null
   }
   return JSON.stringify(v)
@@ -1385,7 +1424,9 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
           const s = await signedIn(client, getAuth)
           if (!s) throw Object.assign(new Error("PostHog isn't signed in"), { signIn: "expired" })
           const cap = await guardCap(options, s)
-          const model = modelIn(held.body)
+          // the model is read for its price alone, so the body is parsed only
+          // when a ceiling needs it
+          const model = cap === null ? "" : modelIn(held.body)
           let out
           try {
             out = await attempt(input, init, s, held)

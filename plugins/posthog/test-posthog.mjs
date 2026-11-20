@@ -372,6 +372,12 @@ assert.equal(I.spent.get(k).since, 0.25)
 // and a reading with no dollars leaves the meter as it stands
 I.noted(k, null)
 assert.equal(I.spent.get(k).server, 1.5)
+// a reading below the last one is a new billing period: the local tally closes
+// with the old one, or the new period's ceiling is held by the old period's spend
+I.spentOn(k, 0.5)
+I.noted(k, 0.1)
+assert.equal(I.spent.get(k).since, 0)
+assert.equal(I.spent.get(k).server, 0.1)
 I.spent.clear()
 
 // the usage a reply reports, as its last chunk carries it
@@ -388,6 +394,10 @@ assert.equal(I.lastUsage('data: {"choices":[],"usage":{"prompt_tok'), null)
 assert.equal(I.lastUsage("data: [DONE]\n\n"), null)
 // the last one wins when a reply repeats it
 assert.equal(I.lastUsage(sse({ prompt_tokens: 1 }) + sse({ prompt_tokens: 9 })).prompt_tokens, 9)
+// an object under a "usage" key that carries no token counts is not the report,
+// and must not shadow the real one in front of it
+const real = sse({ prompt_tokens: 7, completion_tokens: 1 })
+assert.equal(I.lastUsage(real + 'data: {"usage":{"note":"not a report"}}\n\n').prompt_tokens, 7)
 
 // metered passes a reply through unchanged and adds its cost
 I.spent.clear()
