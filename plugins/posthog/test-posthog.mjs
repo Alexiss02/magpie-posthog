@@ -16,14 +16,15 @@ assert.equal(config.provider.posthog.name, "PostHog")
 assert.equal(config.provider.posthog.npm, "@ai-sdk/openai-compatible")
 assert.equal(config.provider.posthog.api, "https://ai-gateway.us.posthog.com/v1")
 // the gateway's catalogue, minus the models Desktop's own app blocks
-assert.equal(Object.keys(config.provider.posthog.models).length, 29)
+assert.equal(Object.keys(config.provider.posthog.models).length, 31)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].limit.context, 1000000)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].api.npm, "@ai-sdk/anthropic")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].api.npm, "@ai-sdk/openai-compatible")
-// the five the gateway serves without a paid plan, and no others
+// the six the gateway serves without a paid plan, and no others
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].name, "GLM-5.2")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].free, true)
 assert.equal(config.provider.posthog.models["deepseek-ai/deepseek-v4-flash-0731"].free, true)
+assert.equal(config.provider.posthog.models["deepseek-ai/deepseek-v4.1-flash-1017"].free, true)
 assert.equal(config.provider.posthog.models["moonshotai/kimi-k3"].free, true)
 assert.equal(config.provider.posthog.models["moonshotai/kimi-k3.1-pro"].free, true)
 assert.equal(config.provider.posthog.models["zai-org/glm-5.3-flash"].free, true)
@@ -129,6 +130,7 @@ assert.equal(I.levelsOf("claude-opus-5").join(","), "low,medium,high,xhigh,max")
 assert.equal(I.levelsOf("claude-opus-4-5").join(","), "low,medium,high")
 // Sonnet 4.6 takes the plain three; the catalog dropped its max
 assert.equal(I.levelsOf("claude-sonnet-4-6").join(","), "low,medium,high")
+assert.equal(I.levelsOf("claude-haiku-5-5").join(","), "low,medium,high")
 assert.equal(I.levelsOf("gpt-5").join(","), "minimal,low,medium,high")
 assert.equal(I.levelsOf("gpt-5.5").join(","), "low,medium,high,xhigh")
 assert.equal(I.levelsOf("gpt-5.6-sol").join(","), "none,low,medium,high,xhigh")
@@ -152,6 +154,7 @@ assert.deepEqual(I.levelsOf("deepseek-ai/deepseek-v4-flash-0731"), [])
 // 1017-fast takes the gateway's whole ladder, and "none" really stops it thinking:
 // measured 0 reasoning tokens at "none", 73-145 at low..max. Desktop's catalog lists
 // no effort for it, but that is its picker, not the gateway.
+assert.equal(I.levelsOf("deepseek-ai/deepseek-v4.1-flash-1017").join(","), "none,low,medium,high,xhigh,max")
 assert.equal(I.levelsOf("deepseek-ai/deepseek-v4.1-flash-1017-fast").join(","), "none,low,medium,high,xhigh,max")
 // a variant the catalog doesn't name: its family's, else every Codex model's
 assert.equal(I.levelsOf("gpt-5.4").join(","), "low,medium,high,xhigh")
@@ -486,7 +489,7 @@ assert.equal(await I.signedIn(client, async () => ({ type: "oauth", refresh: "ph
 
 // ---- the hooks, without a sign-in --------------------------------------------
 const models = await hooks.provider.models({ id: "posthog" }, { auth: undefined })
-assert.equal(Object.keys(models).length, 29)
+assert.equal(Object.keys(models).length, 31)
 const anon = await hooks.auth.usage(async () => undefined)
 assert.equal(anon.error, "not signed in")
 assert.equal(hooks.auth.loader(async () => undefined) instanceof Promise, true)

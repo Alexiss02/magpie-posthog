@@ -110,6 +110,7 @@ const PRODUCT_MODELS = [
   "moonshotai/kimi-k3",
   "moonshotai/kimi-k3.1-pro",
   "deepseek-ai/deepseek-v4-flash-0731",
+  "deepseek-ai/deepseek-v4.1-flash-1017",
   "deepseek-ai/deepseek-v4.1-flash-1017-fast",
   "claude-opus-4-7",
   "claude-opus-4-8",
@@ -121,6 +122,7 @@ const PRODUCT_MODELS = [
   "claude-sonnet-5-5",
   "claude-sonnet-5",
   "claude-sonnet-4-6",
+  "claude-haiku-5-5",
   "gpt-5",
   "gpt-5.5",
   "gpt-5.6-sol",
@@ -143,6 +145,7 @@ const FREE_TIER = new Set([
   "@cf/zai-org/glm-5.2",
   "zai-org/glm-5.2",
   "deepseek-ai/deepseek-v4-flash-0731",
+  "deepseek-ai/deepseek-v4.1-flash-1017",
   "moonshotai/kimi-k3",
   "moonshotai/kimi-k3.1-pro",
   "zai-org/glm-5.3-flash",
@@ -185,6 +188,7 @@ const FALLBACK = [
   ["claude-opus-5", 1000000, "0.000005", "0.000025", "0.0000005", "0.00000625"],
   ["claude-opus-5-5", 1000000, "0.000004", "0.00002", "0.0000002", "0.000005"],
   ["claude-sonnet-4-6", 1000000, "0.000003", "0.000015", "0.0000003", "0.00000375"],
+  ["claude-haiku-5-5", 1000000, "0.0000001", "0.0000005", "0.00000001", "0.000000125"],
   ["claude-sonnet-5", 1000000, "0.000002", "0.00001", "0.0000002", "0.0000025"],
   ["claude-sonnet-5-5", 1000000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
   ["gpt-5", 400000, "0.00000125", "0.00001", "0.000000125", null],
@@ -205,6 +209,7 @@ const FALLBACK = [
   ["moonshotai/kimi-k3", 1048576, "0.000003", "0.000015", "0.0000003", null],
   ["moonshotai/kimi-k3.1-pro", 1048576, "0.000002", "0.00001", "0.0000002", "0.000002"],
   ["deepseek-ai/deepseek-v4-flash-0731", 1048000, "0.00000013", "0.00000026", "0.000000028", null],
+  ["deepseek-ai/deepseek-v4.1-flash-1017", 1048000, "0.0000003", "0.0000012", "0.000000007", null],
   ["deepseek-ai/deepseek-v4.1-flash-1017-fast", 1048000, "0.0000006", "0.0000024", "0.000000014", null],
 ]
 
@@ -218,6 +223,7 @@ const NAMES = {
   "moonshotai/kimi-k3": "Kimi K3",
   "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro",
   "deepseek-ai/deepseek-v4-flash-0731": "DeepSeek V4 Flash",
+  "deepseek-ai/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash",
   "deepseek-ai/deepseek-v4.1-flash-1017-fast": "DeepSeek V4.1 Flash Fast",
   "gpt-5": "GPT-5",
 }
@@ -255,9 +261,10 @@ const KIMI = ["none", "minimal", ...THROUGH_MAX]
 
 // One table for both an id and its family: [match, levels, exact]. An exact row
 // answers only that id; every other row answers the ids that start with it, the
-// longest one winning. Both passes live in levelsOf, which is why a family row
-// covers a variant the catalog never named (gpt-5.3-codex) while `gpt-5` stays
-// exact — as a prefix it would hand `minimal` to gpt-5.1, which refuses it.
+// longest one winning. levelsOf walks it once, returning an exact row as it meets
+// it, which is why a family row covers a variant the catalog never named
+// (gpt-5.3-codex) while `gpt-5` stays exact — as a prefix it would hand
+// `minimal` to gpt-5.1, which refuses it.
 const LADDERS = [
   ["gpt-5", ["minimal", ...STANDARD], true],
   ["gpt-5-mini", ["minimal", ...STANDARD], true],
@@ -278,6 +285,7 @@ const LADDERS = [
   ["claude-opus-5", THROUGH_MAX],
   ["claude-fable-5", THROUGH_MAX],
   ["claude-sonnet-4-6", STANDARD, true],
+  ["claude-haiku-5-5", STANDARD, true],
   ["claude-sonnet-5", THROUGH_MAX],
   // GLM takes two depths, not the ladder; the gateway serves 5.2 under two ids
   ["zai-org/glm", GLM],
@@ -286,7 +294,8 @@ const LADDERS = [
   ["moonshotai/kimi-k3", [], true],
   ["moonshotai/kimi-k3.1-pro", KIMI, true],
   ["deepseek-ai/deepseek-v4-flash-0731", [], true],
-  ["deepseek-ai/deepseek-v4.1-flash-1017-fast", NONE_THROUGH_MAX, true],
+  // one row for both 1017 variants: the plain and the fast agree on all seven
+  ["deepseek-ai/deepseek-v4.1-flash-1017", NONE_THROUGH_MAX],
 ]
 
 // levelsOf is the depths a model takes: its own row, the longest family row
