@@ -874,9 +874,10 @@ const remember = (m) =>
 
 // A model can bill a longer prompt at a higher rate once it passes a threshold,
 // and the gateway's listing quotes one flat price for it, so the tier is named
-// here. gpt-6.1-sol is the only exposed one (services/llm-gateway/src/
-// llm_gateway/rate_limiting/model_cost_overrides.py: `*_above_272k_tokens`),
-// and its prices are exactly double on every class but output, which is 1.5x.
+// here. gpt-6.1-sol is the only exposed one: Desktop's catalog gives its row a
+// `longContext` above 272000 tokens (model-catalog.generated.ts: input $4,
+// output $15 per 1M), and its prices are exactly double on every class but
+// output, which is 1.5x.
 const LONG_CONTEXT = {
   "gpt-6.1-sol": { over: 272_000, rates: { input: 4e-6, output: 1.5e-5, read: 2e-7, write: 5e-6 } },
 }

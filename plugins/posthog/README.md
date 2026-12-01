@@ -100,8 +100,10 @@ the card explains, naming what the free tier does serve.
 `products/tasks/backend/logic/services/gateway_model_pin.py` is read in one place —
 `desktop_gateway_token.plan_allowed_models`, which returns it for a free plan and
 `DESKTOP_AGENT_MODELS` for a paid one. Nothing consults it for billing. What bills is the Go
-gateway's per-token cost, taken from litellm's map (`model_cost_service.py`, bridged by
-`model_cost_overrides.py`), and all six carry non-zero prices:
+gateway's per-token cost, priced from litellm's map. The gateway publishes those same figures in its
+`/v1/models` listing, which is where this plugin reads them. (The python service that once bridged the
+map was deleted upstream on 2026-11-27 in `#141580`, so no file of it is named here.) All six carry
+non-zero prices:
 
 | model | input / token | output / token |
 |---|---|---|
