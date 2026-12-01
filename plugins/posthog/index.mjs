@@ -1,30 +1,19 @@
 // PostHog Desktop's coding plan as a magpie / OpenCode provider plugin.
 //
-// A PostHog account signs in in the browser (PostHog's own /oauth/authorize,
-// PKCE S256, a loopback callback), or is taken as an OAuth access token pasted
-// in. Chats then go to PostHog's AI gateway, https://ai-gateway.{us|eu}.posthog.com,
-// which is what PostHog Desktop itself calls since the legacy
-// gateway.{us|eu}.posthog.com/posthog_code product was retired: that product
-// answers every caller with `product_retired` now.
+// The account signs in in the browser (PostHog's /oauth/authorize, PKCE S256, a
+// loopback callback) or hands over a pasted OAuth access token. Chats go to
+// PostHog's AI gateway, https://ai-gateway.{us|eu}.posthog.com — what Desktop
+// itself calls now that the legacy gateway.posthog.com/posthog_code product
+// answers `product_retired` to every caller.
 //
-// The gateway takes neither the account's `pha_` OAuth token (401 auth_failed)
-// nor a personal API key. It takes a `phe_` gateway token, minted per project at
-// POST {cloud}/api/projects/{project}/desktop/gateway_token/ with the account's
-// `pha_` token. The mint answers the token's lifetime (300 s by default), the
-// gateway URL, the plan, the models the credential may call, and the product's
-// own model list. So this plugin holds the account's OAuth sign-in, mints a
-// gateway token when it needs one, and speaks OpenAI chat completions or
-// Anthropic messages to the gateway per model — whichever shapes the gateway
-// lists for that model.
-//
-// The client id is PostHog Desktop's own (PostHog Code), which is what the mint
-// checks: its OAuth application allowlist names the three Desktop apps, and that
-// app's scope ceiling is `@default` plus the privileged `llm_gateway:read` the
-// mint requires.
-//
-// The Desktop app's own sign-in lives in an AES-256-GCM blob keyed to the
-// machine id, which this plugin does not read: sign in here instead, or paste
-// the token the app mints.
+// The gateway takes neither the account's `pha_` token (401 auth_failed) nor a
+// personal API key: it takes a `phe_` gateway token, minted per project at
+// POST {cloud}/api/projects/{project}/desktop/gateway_token/ with the `pha_`
+// one. So this plugin holds the sign-in, mints a token when it needs one, and
+// speaks chat completions or Anthropic messages per model, whichever shapes the
+// gateway lists. The client id is Desktop's own app, whose scope ceiling is
+// `@default` plus the `llm_gateway:read` the mint requires; the app's own
+// AES-encrypted sign-in is not read.
 
 import { createHash, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
@@ -75,16 +64,11 @@ const REGION_PROMPT = {
   validate: (v) => (REGIONS[v] ? "" : "pick us or eu"),
 }
 
-// The callback ports the posthog_code app has actually registered for the
-// loopback redirect — http://localhost:{8237,8239}/callback
-// (products/tasks/backend/management/commands/setup_tasks_oauth.py and the
-// pi-posthog-llm-gateway's REDIRECT_PORTS both name those two). PostHog only
-// port-relaxes a redirect to the portless http://localhost/callback when the
-// app registers that portless form; this app registers specific ports, so a
-// random ephemeral port is stripped to http://localhost/callback, which
-// matches neither registered URI, and the /authorize consent answers
-// "Mismatching redirect URI". The callback must sit on one of the registered
-// ports for the redirect to be accepted.
+// The ports the posthog_code app registers for its loopback redirect
+// (setup_tasks_oauth.py). PostHog strips an unregistered port down to the
+// portless http://localhost/callback, which matches no registered URI, so
+// /authorize answers "Mismatching redirect URI": the callback has to be on one
+// of these two.
 const CALLBACK_PORTS = [8237, 8239]
 const redirectFor = (port) => `http://localhost:${port}/callback`
 
@@ -98,10 +82,9 @@ const usageUrl = (r, project) => `${r.cloud}/api/projects/${project}/desktop/usa
 
 // ---- the plan's models -------------------------------------------------------
 
-// What the desktop product lists, as products/tasks/backend/logic/services/
-// gateway_model_pin.py pins it: the account's own sign-in adds the SDK's
-// implicit models and the legacy ids older app builds call. A list the mint
-// doesn't give (a signed-out account) falls back to this.
+// What the desktop product pins (gateway_model_pin.py), for a mint that gives no
+// product list: DESKTOP_AGENT_MODELS, which adds the SDK's implicit models and the
+// legacy ids older app builds call.
 const PRODUCT_MODELS = [
   "@cf/zai-org/glm-5.2",
   "zai-org/glm-5.2",
@@ -137,10 +120,9 @@ const PRODUCT_MODELS = [
   "gpt-5.4",
 ]
 
-// What the plan serves without a paid subscription (the gateway's
-// posthog_code_free_tier_models): the free marks a signed-out list carries, and
-// the models a free-plan credential may call. The gateway serves GLM 5.2 twice,
-// under `@cf/` and bare, and the Go gateway answers the bare id.
+// What a free plan may call (FREE_TIER_MODELS in gateway_model_pin.py): what the
+// free marks on a signed-out list, and exactly what a free credential reaches. GLM
+// 5.2 is listed twice because older clients send `@cf/`.
 const FREE_TIER = new Set([
   "@cf/zai-org/glm-5.2",
   "zai-org/glm-5.2",
@@ -152,33 +134,18 @@ const FREE_TIER = new Set([
 ])
 const FREE_TIER_LIST = [...new Set([...FREE_TIER].map((id) => id.replace(/^@cf\//, "")))].join(", ")
 
-// The models PostHog's own app never lists, whatever the gateway still serves
-// (Desktop's BLOCKED_GATEWAY_MODEL_IDS): older models it keeps out of its
-// picker, with and without their vendor prefixes. The product pin leaves most
-// of them out already; this keeps a gateway that lists them from offering them.
-const BLOCKED = new Set([
-  "gpt-5-mini",
-  "openai/gpt-5-mini",
-  "gpt-5.2",
-  "openai/gpt-5.2",
-  "gpt-5.3",
-  "openai/gpt-5.3",
-  "gpt-5.3-codex",
-  "openai/gpt-5.3-codex",
-  "claude-opus-4-5",
-  "anthropic/claude-opus-4-5",
-  "claude-opus-4-6",
-  "anthropic/claude-opus-4-6",
-  "claude-sonnet-4-5",
-  "anthropic/claude-sonnet-4-5",
-  "claude-haiku-4-5",
-  "anthropic/claude-haiku-4-5",
-])
+// The models PostHog's own app never lists, bare and vendor-prefixed. The
+// product pin leaves most out already; this keeps a gateway that lists one from
+// offering it.
+const BLOCKED = new Set(
+  ["gpt-5-mini", "gpt-5.2", "gpt-5.3", "gpt-5.3-codex"].flatMap((id) => [id, `openai/${id}`]).concat(
+    ["claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-5", "claude-haiku-4-5"].flatMap((id) => [id, `anthropic/${id}`]),
+  ),
+)
 
-// The gateway's own catalogue, as a fallback for a signed-out account or a list
-// the gateway won't give: [id, context, prompt, completion, cache read, cache
-// write], prices per token, as https://ai-gateway.{us,eu}.posthog.com/v1/models
-// quotes them.
+// The gateway's own catalogue, for a signed-out account or a list it won't give:
+// [id, context, prompt, completion, cache read, cache write], prices per token as
+// /v1/models quotes them.
 const FALLBACK = [
   ["claude-fable-5", 1000000, "0.00001", "0.00005", "0.000001", "0.0000125"],
   ["claude-fable-5-1", 1000000, "0.00001", "0.00005", "0.00000025", "0.0000125"],
@@ -234,37 +201,26 @@ const nameOf = (id, given) => NAMES[id] ?? (given && given !== id ? given : id)
 
 // ---- reasoning levels --------------------------------------------------------
 
-// The gateway takes these (anything else is a 400: "Input should be 'minimal',
-// 'low', 'medium', 'high', 'xhigh', 'max' or 'none'"), and Desktop's catalog
-// gives each model its ladder. `ultracode` is Desktop's own top rung and is not
-// a gateway value, so it is left off every ladder here.
-//
-// The ladders below were read off the gateway itself, not copied from
-// Desktop's catalog: it offers `max` to every GPT model and no GPT model takes
-// it ("Unsupported value: 'reasoning_effort' does not support 'max'"), so a
-// pick there was a 400.
+// Every ladder here is what the gateway accepted, model by model — never
+// Desktop's catalog nor the listing's own `reasoning.efforts`, which both offer
+// `max` to GPT models that answer "does not support 'max'". `ultracode` and
+// Kimi's `ultra` are not gateway depths and are on none of them.
 const STANDARD = ["low", "medium", "high"]
 const THROUGH_MAX = [...STANDARD, "xhigh", "max"]
 const THROUGH_XHIGH = [...STANDARD, "xhigh"]
-// the GPT-5.6 / GPT-6 Sol / GPT-6 Luna families also take "none", which turns
-// thinking off; gpt-6-astra, gpt-6.1-sol, the gpt-6.2 pair and gpt-5 refuse it
+// `none` turns thinking off, and only some families take it
 const NONE_THROUGH_XHIGH = ["none", ...THROUGH_XHIGH]
-// and "none" with the whole ladder: deepseek-v4.1-flash-1017-fast turns
-// thinking off at "none" (0 reasoning tokens, measured) and takes the rest
 const NONE_THROUGH_MAX = ["none", ...THROUGH_MAX]
 const GLM = ["high", "max"]
-// Kimi takes the whole ladder and "none", and an "ultra" besides. That one is
-// left off: magpie reads it as Codex's Ultra and turns its subagent routing on
-// for any model whose levels contain it (internal/provider/models.go:
-// `e.AgentsV2 = slices.Contains(e.Efforts, "ultra")`), which Kimi is not part of.
+// Kimi also takes `minimal`, and an `ultra` that is left off: magpie reads
+// `ultra` as Codex's Ultra and switches subagent routing on for any model whose
+// levels hold it (models.go: `e.AgentsV2 = slices.Contains(e.Efforts, "ultra")`).
 const KIMI = ["none", "minimal", ...THROUGH_MAX]
 
-// One table for both an id and its family: [match, levels, exact]. An exact row
-// answers only that id; every other row answers the ids that start with it, the
-// longest one winning. levelsOf walks it once, returning an exact row as it meets
-// it, which is why a family row covers a variant the catalog never named
-// (gpt-5.3-codex) while `gpt-5` stays exact — as a prefix it would hand
-// `minimal` to gpt-5.1, which refuses it.
+// One table for both an id and its family: [match, levels, exact]. levelsOf walks
+// it once: an exact row answers only its own id, the longest family row answers
+// the rest. `gpt-5` stays exact — as a prefix it would hand `minimal` to gpt-5.1,
+// which refuses it.
 const LADDERS = [
   ["gpt-5", ["minimal", ...STANDARD], true],
   ["gpt-5-mini", ["minimal", ...STANDARD], true],
@@ -298,10 +254,9 @@ const LADDERS = [
   ["deepseek-ai/deepseek-v4.1-flash-1017", NONE_THROUGH_MAX],
 ]
 
-// levelsOf is the depths a model takes: its own row, the longest family row
-// that covers it, the ones every Codex model has for a gpt-* id neither claims,
-// none otherwise. Claude is absent on purpose — an unnamed Claude model yields
-// no depths, which is what keeps an effort off a model PostHog never gave one.
+// levelsOf is the depths a model takes: its own row, else the longest family row
+// covering it, else what every Codex model has, else none. An unnamed Claude
+// model yields none, which keeps an effort off a model PostHog never gave one.
 function levelsOf(id) {
   let best = null
   let longest = 0
@@ -321,11 +276,9 @@ function levelsOf(id) {
 
 // ---- which shape a model is spoken to with -----------------------------------
 
-// The gateway lists each model's api_shapes. Claude models are served on
-// Anthropic's Messages API only, so magpie must speak that to them; the
-// open-weight and OpenAI models answer chat completions. A model the listing
-// gives no shapes for is spoken to with what its family is served on: the
-// Messages API for Claude, chat completions for the rest.
+// Each model's api_shapes says which API it is served on: Claude only speaks
+// Anthropic's Messages API, the rest answer chat completions. A model the
+// listing gives no shapes for is spoken to as its family is.
 const shapesOf = (m) => (Array.isArray(m?.api_shapes) ? m.api_shapes : [])
 const defaultShapes = (id) => (/^claude/.test(id) ? ["anthropic-messages"] : ["openai-chat-completions"])
 
@@ -336,21 +289,18 @@ function npmOf(id, shapes) {
   return null // a shape magpie can't speak (gemini, systemone)
 }
 
-// visionOf: the models that take images. The gateway's listing carries no
-// vision flag (75 models, none set it — Desktop defaults it to false too), so
-// it comes from the family. Each family here was measured against the real
-// gateway: a 1x1 red PNG came back answered ("Red") from GLM-5.3-flash, GLM-5.3,
-// GLM-5.2, both DeepSeeks and Kimi, and the image inflated prompt_tokens
-// (155 vs 40 text-only), so the pixels really reached the model.
+// visionOf: the listing carries no vision flag (none of 89 models has one, and
+// `capabilities` only ever says "tools"), so it comes from the family. Each
+// family here answered a 1x1 red PNG against the real gateway, with
+// prompt_tokens inflated by the image.
 const visionOf = (id) => /^(claude|gpt|gemini|zai-org\/glm|deepseek-ai\/|moonshotai\/)/.test(id)
 
 // ---- reply limits ------------------------------------------------------------
 
-// The most a reply may hold. The gateway's window is the room a prompt and its
-// reply share, and Kimi's backend rejects a sum over it, so a reply sized to the
-// whole window 400s once a prompt is in it; half the window is what Kimi takes.
-// Every other model takes its window, which is what a client asks for when it is
-// told the window alone.
+// The most a reply may hold. The window is what a prompt and its reply share,
+// and Kimi's backend rejects a sum over it, so a reply sized to the whole window
+// 400s once a prompt is in it: half the window is what Kimi takes. Every other
+// model takes its window, which is what a client asks for when told the window.
 const OUTPUTS = { "moonshotai/kimi-k3": 524288, "moonshotai/kimi-k3.1-pro": 524288 }
 
 // outputOf is a model's reply limit as a client is told it: the cap above, its
@@ -435,15 +385,13 @@ const own = (provider, region) =>
 // A gateway model object as the plugin's own shape. Its prices are strings of
 // dollars per token; its api_shapes say which API it is served on.
 function fromGateway(id, m) {
-  const shapes = shapesOf(m)
   return {
     id,
     name: nameOf(id, m.name || m.display_name || m.slug),
     context: Number(m.context_window) || 0,
     vision: visionOf(id),
     levels: levelsOf(id),
-    npm: npmOf(id, shapes),
-    shapes,
+    npm: npmOf(id, shapesOf(m)),
     input: price(m.pricing?.prompt),
     output: price(m.pricing?.completion),
     read: price(m.pricing?.cache_read ?? m.pricing?.input_cache_read),
@@ -661,8 +609,7 @@ function merged(a, next) {
 // (and saved) when it is. A refresh that fails leaves the access token there is,
 // for the vendor's answer to tell.
 async function fresh(client, a) {
-  if (!stale(a)) return a
-  if (!refreshable(a)) return a
+  if (!stale(a) || !refreshable(a)) return a
   try {
     return await renew(a, async (next) => {
       try {
@@ -703,11 +650,10 @@ async function signedIn(client, getAuth) {
 
 // ---- the gateway token -------------------------------------------------------
 
-// serverExpiry is a mint's `expires_at` in this machine's clock, read against
-// the server's own as Desktop's GatewayTokenService reads it: the Date header,
-// shifted by half the round trip so it names when the answer arrived rather
-// than when the request left. A five-minute token is short enough that a local
-// clock minutes off would expire a fresh one, or keep a dead one.
+// serverExpiry is a mint's `expires_at` in this machine's clock, read against the
+// server's own as Desktop's GatewayTokenService reads it: the Date header shifted
+// by half the round trip. A five-minute token is short enough that a clock minutes
+// off would expire a fresh one, or keep a dead one.
 function serverExpiry(res, started, expiresAt) {
   const at = Date.parse(expiresAt ?? "")
   if (!Number.isFinite(at)) return NaN
@@ -727,7 +673,6 @@ function gatewayToken(region, env, expiresAt) {
     plan: env?.plan === "paid" ? "paid" : "free",
     allowed: Array.isArray(env?.allowed_models) ? env.allowed_models : null,
     product: Array.isArray(env?.product_models) && env.product_models.length ? env.product_models : PRODUCT_MODELS,
-    capUsd: env?.cap_usd ?? null,
   }
 }
 
@@ -755,17 +700,16 @@ async function mint(region, project, bearer) {
   if (res.status !== 201 || !env.token) {
     const reason = env.reason || env.code || `http_${res.status}`
     const why = env.detail || env.error || text.trim().slice(0, 200) || res.statusText
-    throw refusal(reason, why, res.status, env.access)
+    throw refusal(reason, why, res.status)
   }
   return gatewayToken(region, env, serverExpiry(res, started, env.expires_at))
 }
 
 // refusal is a mint that said no, carrying what the card can say about it.
-function refusal(reason, why, status, access) {
+function refusal(reason, why, status) {
   const err = new Error(why || reason)
   err.reason = reason
   err.status = status
-  if (access) err.access = access
   // a refusal the user can't clear by signing in again keeps the sign-in
   err.signIn = reason === "oauth_required" || reason === "unauthorized" ? "expired" : "kept"
   return err
@@ -836,20 +780,14 @@ const ISO = (v) => {
 // ---- the spend limit ---------------------------------------------------------
 
 // A plugin option caps what the plan's own credits may reach: `maxCredits`, set
-// with
+// with magpie plugin options posthog '{"maxCredits": 1900}'. A credit is a cent
+// (`_USD_PER_CREDIT = 0.01` in desktop_access.py), so `limit_usd: 21` is 2100 of
+// them; the cap is the user's ceiling under the plan's own.
 //
-//   magpie plugin options posthog '{"maxCredits": 1900}'
-//
-// A credit is a cent — the usage endpoint's `used_usd` is the bucket's credits at
-// `_USD_PER_CREDIT = 0.01` (desktop_access.py), so a plan whose `limit_usd` is
-// 21 holds 2100 of them. The cap is the user's ceiling under the plan's own, and
-// what the plugin refuses past.
-//
-// The plan's reading alone cannot hold it: posthog/tasks/scheduled.py sends the
-// usage report at 3:45 UTC and ee/billing/quota_limiting.py reads what it wrote,
-// so `used_usd` lags by up to a day and a day's spend would cross the cap before
-// the number moved. What this process has spent since that reading is added to
-// it, priced from the gateway's own per-token figures.
+// The plan's reading alone cannot hold it: the usage report is written once a day
+// and `used_usd` lags by up to one, so a day's spend could cross the cap before
+// the number moved. What this process has spent since that reading is added on
+// top, priced from the gateway's own per-token figures.
 const BUDGET_EVERY_MS = 5 * 60_000
 const USD_PER_CREDIT = 0.01
 
@@ -882,20 +820,13 @@ const LONG_CONTEXT = {
   "gpt-6.1-sol": { over: 272_000, rates: { input: 4e-6, output: 1.5e-5, read: 2e-7, write: 5e-6 } },
 }
 
-// costOf is one reply's cost in dollars, from the usage it reports. Three shapes
-// report it, and they disagree about where the cache sits:
-//
-//   chat completions  prompt_tokens, with prompt_tokens_details.cached_tokens
-//                     and .cache_write_tokens counted INSIDE it
-//   Responses         input_tokens, with input_tokens_details.cached_tokens and
-//                     .cache_write_tokens counted INSIDE it
-//   Messages          input_tokens, with cache_read_input_tokens and
-//                     cache_creation_input_tokens reported BESIDE it
-//
-// So a `*_details` figure is a part of its own count and is taken back out before
-// the fresh tokens are priced; a `cache_*_input_tokens` sibling is not. Getting
-// this wrong double-charges: 6313 input of which 6272 cached is $0.00123 on
-// gpt-5, not the $0.00868 a cache counted twice would bill.
+// costOf is one reply's cost in dollars. The three shapes disagree about where
+// the cache sits: chat completions and Responses count `cached_tokens` and
+// `cache_write_tokens` INSIDE their prompt/input count (a `*_details` figure),
+// while Messages reports `cache_read_input_tokens` and
+// `cache_creation_input_tokens` BESIDE it. So a `*_details` figure is taken back
+// out before fresh tokens are priced; counting the cache twice would bill 6313
+// input with 6272 cached at $0.00868 on gpt-5 instead of $0.00123.
 function costOf(id, u) {
   if (!u) return 0
   const key = String(id ?? "").toLowerCase()
@@ -924,7 +855,9 @@ function costOf(id, u) {
 // spent is each project's plan as this process knows it: the dollars the usage
 // endpoint last reported, and what has been spent here since.
 const spent = new Map()
-const spendKey = (s) => `${s.region.id}\n${projectOf(s.auth)}\n${s.bearer.slice(-12)}`
+// the allowance is the project's, not the token's — keying by the bearer would
+// throw the local tally away every time the sign-in refreshes
+const spendKey = (s) => `${s.region.id}\n${projectOf(s.auth)}`
 const blank = () => ({ server: 0, since: 0, at: 0 })
 const usedOf = (m) => (m ? m.server + m.since : 0)
 
@@ -971,15 +904,17 @@ function jsonAt(text, i) {
   return null
 }
 
+// a reply's own prose can carry the word "usage" and an object after it, so only
+// one with a token count is the report. The Messages API's closing delta names
+// output_tokens alone.
+const COUNTED = ["prompt_tokens", "input_tokens", "completion_tokens", "output_tokens"]
+
 // lastUsage is the last usage object in text that parses whole.
 function lastUsage(text) {
   let at = text.length
   while ((at = text.lastIndexOf('"usage"', at - 1)) >= 0) {
     const u = jsonAt(text, text.indexOf("{", at))
-    // a reply's own prose can carry the word "usage" and an object after it;
-    // only one with a token count is the usage the gateway reports. The Messages
-    // API's closing delta carries output_tokens alone, so any of the four counts.
-    if (u && (u.prompt_tokens !== undefined || u.input_tokens !== undefined || u.completion_tokens !== undefined || u.output_tokens !== undefined)) return u
+    if (u && COUNTED.some((k) => u[k] !== undefined)) return u
   }
   return null
 }
@@ -1037,6 +972,13 @@ const capped = (usedUsd, cap) => {
 // under way: a request path asks once per BUDGET_EVERY_MS, not once per call.
 const usageReads = new Map()
 
+// usageCall is the plan's allowance endpoint, asked with the account's own token.
+const usageCall = (s) =>
+  fetch(usageUrl(s.region, projectOf(s.auth)), {
+    headers: { Authorization: `Bearer ${s.bearer}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(20000),
+  })
+
 // readUsage asks for the plan's dollars and folds them into the meter. A failed
 // read keeps the last good one, so an outage never reads as "nothing spent".
 async function readUsage(s) {
@@ -1047,10 +989,7 @@ async function readUsage(s) {
   const entry = { at: was?.at ?? 0, value: was?.value ?? null, inFlight: null }
   entry.inFlight = (async () => {
     try {
-      const res = await fetch(usageUrl(s.region, projectOf(s.auth)), {
-        headers: { Authorization: `Bearer ${s.bearer}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(20000),
-      })
+      const res = await usageCall(s)
       if (!res.ok) return entry.value
       const body = await res.json()
       noted(key, body?.ai_credits?.used_usd)
@@ -1076,22 +1015,16 @@ const modelIn = (body) => {
   }
 }
 
-// usageOf is the plan's allowance as /api/projects/{id}/desktop/usage/ reports
-// it, in the plan's own unit: credits. A credit is a cent — the endpoint's
-// `used_usd` is the bucket's credits at `_USD_PER_CREDIT = 0.01`
-// (desktop_access.py), so `limit_usd: 21` is 2100 of them.
+// usageOf is the plan's allowance as /desktop/usage/ reports it, in the plan's
+// own unit: credits, at a cent each. `meter` is what this process knows of the
+// spend (the plan's last reading plus this process's own); the ceiling drawn is
+// the tighter of the plugin's cap and the plan's limit, so the card reads what a
+// request is actually held at.
 //
-// `meter` is what this process knows of the spend: its dollars (the plan's last
-// reading plus what has been spent here since) and the ceiling set on the plugin.
-// The ceiling is drawn as the window's own limit when it is under the plan's, so
-// the card reads what a request is actually held at.
-//
-// `burst` (daily) and `sustained` (30-day) are the retired gateway's windows.
-// desktop_access.py builds both with `_exempt_window`, so `used_percent` is 0.0
-// and `exceeded` false by construction, and the gateway's own cost throttles
-// exempt `posthog_code` from them (`_UserCostThrottleBase._is_exempt`). A meter
-// that can only ever read 0% is a meter that lies, so one is shown only once the
-// backend reports it moving or tripped — which today it never does.
+// `burst` and `sustained` are exempt windows `desktop_access.py` builds with
+// `_exempt_window`: 0.0 and never exceeded by construction. A meter that can only
+// read 0% lies, so one is shown only once the backend reports it moving — which
+// today it never does.
 function usageOf(body, meter = {}) {
   const u = body ?? {}
   const until = ISO(u?.billing_period_end)
@@ -1172,11 +1105,9 @@ const HINTS = [
 // parameter out, and a body has a handful the GPT models reject.
 const REPAIRS = 4
 
-// The parameters an OpenAI-served model refuses, and what to do about each:
-// `max_tokens` becomes the field those models take, the rest come out. A
-// refusal names its parameter in `error.param`, and a temperature names the one
-// value it does take in the message, so the mended body keeps that value rather
-// than losing the field.
+// The parameters an OpenAI-served model refuses: `max_tokens` becomes the field
+// those models take, the rest come out. A temperature names the one value it does
+// take in the refusal, so the mended body keeps that value.
 const TAKEN_OUT = ["top_p", "presence_penalty", "frequency_penalty", "logprobs", "top_logprobs", "stop", "parallel_tool_calls"]
 
 // repair is the body with the parameter the refusal names taken out, or null
@@ -1274,14 +1205,10 @@ function sendTo(input, init, body, token, host) {
 }
 
 // attempt sends the request, minting again once when the gateway refuses the
-// token, and mending the body past each parameter refusal it names. The gateway's
-// last answer comes back as it is, refusals included.
-//
-// The gateway serves the GPT models on OpenAI's terms: they refuse `max_tokens`,
-// and a temperature other than their one default, and some refuse sampling
-// altogether. The client speaks the shape it was told (chat completions), so the
-// plugin takes those back out of the body before it goes: once per refusal the
-// gateway names, and never for a refusal it cannot mend.
+// token, and mending the body past each parameter refusal it names; the gateway's
+// last answer comes back as it is, refusals included. The GPT models are served on
+// OpenAI's terms — refusing `max_tokens`, a temperature other than theirs,
+// sometimes sampling — while the client speaks chat completions regardless.
 async function attempt(input, init, s, held) {
   let gw = await gatewayFor(s)
   const send = () => sendTo(input, init, held.body, gw.token, gw.gateway)
@@ -1348,12 +1275,9 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
 
   provider: {
     id: "posthog",
-    // the plan's own list when the account is signed in and the gateway answers;
-    // the list above otherwise. The gateway's own /v1/models is unfiltered (every
-    // model it serves, for any product), so the product's pin narrows it and the
-    // minted credential's pin marks what this account may actually call: the
-    // models a paid plan unlocks stay listed with free off, as PostHog's own
-    // picker marks them, and magpie's free-only filter leaves them out.
+    // the gateway's own list, narrowed to the product's pin when the account is
+    // signed in; the built-in list otherwise. /v1/models itself is unfiltered
+    // (every product's models), so the pin decides, and `free` marks the tier.
     async models(provider, { auth }) {
       const s = await signedIn(client, auth)
       if (!s) return own(provider, regionOf(auth))
@@ -1366,7 +1290,7 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
         throw Object.assign(new Error(explainedMint(e)), { signIn: e?.signIn ?? "kept" })
       }
       try {
-        const res = await fetch(`${gw.gateway}/v1/models`, {
+        const res = await fetch(modelsUrl(gw), {
           headers: { Authorization: `Bearer ${gw.token}`, Accept: "application/json" },
           signal: AbortSignal.timeout(15000),
         })
@@ -1385,13 +1309,10 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
           const m = fromGateway(id, raw)
           if (!m.npm) continue // a shape magpie can't speak
           remember(m)
-          // free is what the plan serves at no cost to its allowance. A free
-          // credential calls exactly the tier, and none of it bills. A paid one
-          // bills every model it calls, the tier's included: 1.08M tokens of
-          // deepseek-v4-flash-0731 on a paid plan moved used_usd by its list
-          // price to the cent, and FREE_TIER_MODELS is only the free plan's
-          // allow-list (desktop_gateway_token.plan_allowed_models), never a
-          // billing exemption. So nothing is marked free there.
+          // free means no cost to the allowance: a free credential calls exactly
+          // the tier, and a paid one bills every model it calls, the tier's
+          // included. FREE_TIER_MODELS is only the free plan's allow-list
+          // (desktop_gateway_token.plan_allowed_models), never an exemption.
           m.free = gw.plan !== "paid" && (allowed ? names.some((n) => allowed.has(n)) : FREE_TIER.has(id))
           ms.push(m)
         }
@@ -1460,10 +1381,7 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
       const s = await signedIn(client, getAuth)
       if (!s) return { error: "not signed in", signIn: "kept" }
       try {
-        const res = await fetch(usageUrl(s.region, projectOf(s.auth)), {
-          headers: { Authorization: `Bearer ${s.bearer}`, Accept: "application/json" },
-          signal: AbortSignal.timeout(20000),
-        })
+        const res = await usageCall(s)
         if (res.status === 401 || res.status === 403) {
           return { error: "PostHog turned this sign-in away; sign in again", signIn: "expired" }
         }
