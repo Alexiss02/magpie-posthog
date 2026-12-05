@@ -111,6 +111,17 @@ assert.equal(m.cost.cache.write, 0)
 assert.deepEqual(Object.keys(m.variants), ["high", "max"])
 assert.equal(m.capabilities.attachment, true) // GLM takes images: measured, a red PNG came back answered
 assert.equal(m.capabilities.reasoning, true)
+// a model that takes a temperature says nothing of it, which keeps the caller's
+assert.equal(m.temperature, undefined)
+assert.equal(m.capabilities.temperature, true)
+// every GPT model refuses a temperature but its own default, so magpie is told
+// to leave it out instead of earning a 400 for it
+const gpt = I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("gpt-6.2-sol", { context_window: 1000000, api_shapes: ["openai-chat-completions"] }))
+assert.equal(gpt.temperature, false)
+assert.equal(gpt.capabilities.temperature, false)
+// the gateway's release date is carried, and nothing where it gave none
+assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("claude-opus-5", { context_window: 1000000, release_date: "2026-10-01" })).release_date, "2026-10-01")
+assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.eu, I.fromGateway("zai-org/glm-5.2", { context_window: 262144 })).release_date, "")
 // Claude is served on the Messages API only, so magpie is told to speak that
 const claude = I.fromGateway("claude-opus-5", { context_window: 1000000, api_shapes: ["anthropic-messages"] })
 assert.equal(claude.npm, "@ai-sdk/anthropic")

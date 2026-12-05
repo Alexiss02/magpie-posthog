@@ -163,7 +163,10 @@ temperature, so the plugin mends the body when the gateway names the parameter â
 becomes `max_completion_tokens` at the same value, a temperature takes the one value the message
 names, and the rest come out â€” and asks again, at most four times. A refusal that names no
 mendable parameter is shown as it came; a `reasoning_effort` refusal is never mended into another
-depth behind the caller's back.
+depth behind the caller's back. The one thing said up front is `temperature: false` on those models
+(magpie's own field, the Go side's `Provider.RejectsTemperature`), so a temperature is left out of the
+request rather than the plugin meeting a 400 for it; the mend is what answers a client that reaches
+the gateway another way.
 
 **Reply limits, and the cap a request may ask for.** The context window is what a prompt and its
 reply share, and every model here refuses a reply sized to the whole window once a prompt shares it:

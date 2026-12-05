@@ -295,6 +295,12 @@ function npmOf(id, shapes) {
 // prompt_tokens inflated by the image.
 const visionOf = (id) => /^(claude|gpt|gemini|zai-org\/glm|deepseek-ai\/|moonshotai\/)/.test(id)
 
+// takesTemperature: every GPT model refuses a temperature but its own default
+// ("does not support 0.7 with this model. Only the default (1) value is
+// supported"), so magpie is told to leave it out rather than earn a 400 for it.
+// The rest take one.
+const takesTemperature = (id) => !id.startsWith("gpt-")
+
 // ---- reply limits ------------------------------------------------------------
 
 // The most a reply may hold, as a client is told it. Both vendors refuse a cap
@@ -338,8 +344,11 @@ function modelOf(provider, region, m) {
     options: {},
     cost: { input: m.input, output: m.output, cache: { read: m.read, write: m.write } },
     limit: { context: m.context, output: outputOf(m.context) },
+    // said only where the answer is no: magpie keeps the caller's temperature
+    // where nothing was said, and takes it out where this is false
+    ...(takesTemperature(m.id) ? {} : { temperature: false }),
     capabilities: {
-      temperature: true,
+      temperature: takesTemperature(m.id),
       reasoning: !!levels.length,
       attachment: !!m.vision,
       toolcall: true,
@@ -347,7 +356,7 @@ function modelOf(provider, region, m) {
       output: { text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: false,
     },
-    release_date: "",
+    release_date: m.released ?? "",
     variants: variants(levels, npm),
     // magpie's own: served at no cost to the plan's allowance — the free tier's
     // models, which need no paid plan; the account's own mark when the mint gave
@@ -388,6 +397,7 @@ function fromGateway(id, m) {
   return {
     id,
     name: nameOf(id, m.name || m.display_name || m.slug),
+    released: typeof m.release_date === "string" ? m.release_date : "",
     context: Number(m.context_window) || 0,
     vision: visionOf(id),
     levels: levelsOf(id),
