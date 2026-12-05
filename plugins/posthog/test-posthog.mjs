@@ -214,18 +214,15 @@ assert.equal(I.costOf("gpt-6.1-sol", { prompt_tokens: 300000, prompt_tokens_deta
 assert.equal(I.costOf("gpt-5", { prompt_tokens: 1000000, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens: 0 }).toFixed(6), "1.250000")
 
 // ---- the reply limit ----------------------------------------------------------
-// the window is what a prompt and its reply share; Kimi's backend rejects a sum
-// over it, so its reply is half the window. Everything else takes its window.
-assert.equal(I.outputOf("moonshotai/kimi-k3", 1048576), 524288)
-assert.equal(I.outputOf("moonshotai/kimi-k3.1-pro", 1048576), 524288)
-assert.equal(I.outputOf("zai-org/glm-5.2", 262144), 262144)
-assert.equal(I.outputOf("zai-org/glm-5.3-flash", 1000000), 1000000)
-assert.equal(I.outputOf("deepseek-ai/deepseek-v4-flash-0731", 1048000), 1048000)
-// never more than the window: a reply cannot outgrow the room its prompt left
-assert.equal(I.outputOf("moonshotai/kimi-k3", 262144), 262144)
-assert.equal(I.outputOf("unknown-model", 500000), 500000)
-assert.equal(I.outputOf("unknown-model", 0), 0)
-assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("moonshotai/kimi-k3", { context_window: 1048576 })).limit.output, 524288)
+// a client told the window asks for the whole window, and no model takes that
+// many: 128000 is the most any of them accepts, so that is what is published
+assert.equal(I.outputOf(1048576), 128000)
+assert.equal(I.outputOf(1048000), 128000)
+assert.equal(I.outputOf(262144), 128000)
+// a window smaller than the cap is the limit
+assert.equal(I.outputOf(100000), 100000)
+assert.equal(I.outputOf(0), 128000)
+assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("moonshotai/kimi-k3", { context_window: 1048576 })).limit.output, 128000)
 
 // ---- the parameters the GPT models refuse -------------------------------------
 // the gateway serves them on OpenAI's terms: max_tokens and a sampling value
@@ -253,6 +250,25 @@ assert.deepEqual(
 for (const p of ["top_p", "presence_penalty", "frequency_penalty", "stop", "logprobs", "top_logprobs", "parallel_tool_calls"]) {
   assert.deepEqual(mended({ [p]: 1, model: "gpt-5" }, why(p, `Unsupported parameter: '${p}' is not supported with this model.`)), { model: "gpt-5" }, p)
 }
+// a reply cap over what the model takes is cut to the cap every model takes,
+// whichever name it came in and whichever vendor worded the refusal
+const overLimit = (message, param, code = "context_length_exceeded") =>
+  JSON.stringify({ error: { message, type: "invalid_request_error", param, code } })
+assert.deepEqual(mended({ model: "m", max_completion_tokens: 1011627 }, overLimit("The requested token limit exceeds the model limit.", "max_completion_tokens")), {
+  model: "m",
+  max_completion_tokens: 128000,
+})
+assert.deepEqual(mended({ model: "claude", max_tokens: 131072 }, JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "max_tokens: 131072 > 128000, which is the maximum allowed number of output tokens" } })), {
+  model: "claude",
+  max_tokens: 128000,
+})
+assert.deepEqual(mended({ model: "gpt-5", max_completion_tokens: 128001 }, JSON.stringify({ error: { message: "max_tokens is too large: 128001. This model supports at most 128000 completion tokens", param: null } })), {
+  model: "gpt-5",
+  max_completion_tokens: 128000,
+})
+// a cap already within the limit is the prompt not fitting, which only the
+// caller can shorten: nothing to mend
+assert.equal(mended({ max_tokens: 4096 }, overLimit("The requested token limit exceeds the model limit.", "max_tokens")), null)
 // a refusal the plugin can't mend is left alone: a real error is shown, not retried
 assert.equal(mended({ model: "gpt-5" }, why("", "You are not allowed to request logprobs from this model", null)), null)
 assert.equal(mended({ model: "gpt-5" }, why("model", "The requested model does not exist")), null)

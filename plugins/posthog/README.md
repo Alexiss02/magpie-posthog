@@ -165,9 +165,15 @@ names, and the rest come out — and asks again, at most four times. A refusal t
 mendable parameter is shown as it came; a `reasoning_effort` refusal is never mended into another
 depth behind the caller's back.
 
-**Reply limits.** The context window is what a prompt and its reply share. Kimi's backend rejects
-a sum over its window, so its reply is capped at half of it (524288); every other model takes its
-window, which is what a client asks for when it is told the window alone.
+**Reply limits, and the cap a request may ask for.** The context window is what a prompt and its
+reply share, and every model here refuses a reply sized to the whole window once a prompt shares it:
+OpenAI answers `max_tokens is too large: 128001. This model supports at most 128000`, Anthropic
+`max_tokens: 128001 > 128000`, and the open-weight backends `The requested token limit exceeds the
+model limit` (deepseek-v4.1-flash-1017 at 262144, kimi-k3.1-pro at 133121). A client told the window
+asks for the window, so the window is never published as the reply: `limit.output` is **128000**, or
+a smaller window. A request that still arrives with a larger cap is mended down to it and asked
+again — a cap already within the limit is a prompt that doesn't fit, and only the caller can shorten
+that.
 
 ## Allowance
 

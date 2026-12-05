@@ -297,18 +297,18 @@ const visionOf = (id) => /^(claude|gpt|gemini|zai-org\/glm|deepseek-ai\/|moonsho
 
 // ---- reply limits ------------------------------------------------------------
 
-// The most a reply may hold. The window is what a prompt and its reply share,
-// and Kimi's backend rejects a sum over it, so a reply sized to the whole window
-// 400s once a prompt is in it: half the window is what Kimi takes. Every other
-// model takes its window, which is what a client asks for when told the window.
-const OUTPUTS = { "moonshotai/kimi-k3": 524288, "moonshotai/kimi-k3.1-pro": 524288 }
+// The most a reply may hold, as a client is told it. Both vendors refuse a cap
+// above 128000 — "max_tokens is too large: 128001. This model supports at most
+// 128000" from OpenAI, "max_tokens: 128001 > 128000" from Anthropic — and the
+// open-weight backends refuse a reply sized to the window once a prompt shares
+// it (deepseek-v4.1-flash-1017 400s at 262144, kimi-k3.1-pro at 133121). A
+// client told the window asks for the whole window, so the window is never
+// published as the reply: this is, and it sits under every model's window.
+const MAX_REPLY = 128000
 
-// outputOf is a model's reply limit as a client is told it: the cap above, its
-// window otherwise, never more than the window.
-const outputOf = (id, context) => {
-  const cap = OUTPUTS[id] ?? context ?? 0
-  return context > 0 && cap > context ? context : cap
-}
+// outputOf is a model's reply limit as a client is told it: the cap, or a
+// window smaller than it.
+const outputOf = (context) => (context > 0 && context < MAX_REPLY ? context : MAX_REPLY)
 
 const price = (v) => {
   const n = Number(v)
@@ -337,7 +337,7 @@ function modelOf(provider, region, m) {
     headers: {},
     options: {},
     cost: { input: m.input, output: m.output, cache: { read: m.read, write: m.write } },
-    limit: { context: m.context, output: outputOf(m.id, m.context) },
+    limit: { context: m.context, output: outputOf(m.context) },
     capabilities: {
       temperature: true,
       reasoning: !!levels.length,
@@ -1110,6 +1110,13 @@ const REPAIRS = 4
 // take in the refusal, so the mended body keeps that value.
 const TAKEN_OUT = ["top_p", "presence_penalty", "frequency_penalty", "logprobs", "top_logprobs", "stop", "parallel_tool_calls"]
 
+// The two names a reply cap goes by, and what a model says when it is handed one
+// above what it takes: "max_tokens is too large: 128001 ... at most 128000",
+// "max_tokens: 128001 > 128000, which is the maximum allowed number of output
+// tokens", "The requested token limit exceeds the model limit".
+const CAPS = ["max_completion_tokens", "max_tokens"]
+const TOO_LARGE = /context_length_exceeded|max_tokens is too large|token limit exceeds|maximum allowed number of output tokens/i
+
 // repair is the body with the parameter the refusal names taken out, or null
 // when the refusal isn't one it can mend (a real error is left to be shown).
 function repair(body, why) {
@@ -1128,6 +1135,15 @@ function repair(body, why) {
     message = typeof e?.message === "string" ? e.message : ""
   } catch {}
   if (!param && !message) return null
+  if (TOO_LARGE.test(message)) {
+    // a reply cap the model won't take: cut to the cap every model takes rather
+    // than ask again with the same number. One already within it is the caller's
+    // prompt not fitting, which only the caller can shorten.
+    const key = CAPS.find((k) => k in v && v[k] > MAX_REPLY)
+    if (!key) return null
+    v[key] = MAX_REPLY
+    return JSON.stringify(v)
+  }
   if (param === "max_tokens" && "max_tokens" in v) {
     // the models that refuse max_tokens take its value as max_completion_tokens
     if (!("max_completion_tokens" in v)) v.max_completion_tokens = v.max_tokens
@@ -1438,7 +1454,7 @@ export const _internal = {
   FREE_TIER,
   BLOCKED,
   FALLBACK,
-  OUTPUTS,
+  MAX_REPLY,
   api,
   modelsUrl,
   mintUrl,
