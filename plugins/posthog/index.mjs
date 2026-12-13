@@ -106,7 +106,7 @@ const PRODUCT_MODELS = [
   "claude-sonnet-5",
   "claude-sonnet-4-6",
   "claude-haiku-5-5",
-  "gpt-5",
+  "gpt-5.1",
   "gpt-5.5",
   "gpt-5.6-sol",
   "gpt-5.6-terra",
@@ -117,7 +117,11 @@ const PRODUCT_MODELS = [
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6-luna",
+  "gpt-6.3-astra",
   "gpt-5.4",
+  "gpt-4.1",
+  "gpt-4o",
+  "ergo-1.0",
 ]
 
 // What a free plan may call (FREE_TIER_MODELS in gateway_model_pin.py): what the
@@ -158,7 +162,9 @@ const FALLBACK = [
   ["claude-haiku-5-5", 1000000, "0.0000001", "0.0000005", "0.00000001", "0.000000125"],
   ["claude-sonnet-5", 1000000, "0.000002", "0.00001", "0.0000002", "0.0000025"],
   ["claude-sonnet-5-5", 1000000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
-  ["gpt-5", 400000, "0.00000125", "0.00001", "0.000000125", null],
+  ["gpt-4o", 128000, "0.0000025", "0.00001", "0.00000125", null],
+  ["gpt-4.1", 1047576, "0.000002", "0.000008", "0.0000005", null],
+  ["gpt-5.1", 400000, "0.00000125", "0.00001", "0.000000125", null],
   ["gpt-5.4", 1050000, "0.0000025", "0.000015", "0.00000025", null],
   ["gpt-5.5", 1050000, "0.000005", "0.00003", "0.0000005", null],
   ["gpt-5.6-luna", 1050000, "0.0000002", "0.0000012", "0.00000002", "0.00000025"],
@@ -170,6 +176,8 @@ const FALLBACK = [
   ["gpt-6.1-sol", 1050000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
   ["gpt-6.2-sol", 1050000, "0.000002", "0.00001", "0.0000001", "0.0000025"],
   ["gpt-6.2-astra", 1050000, "0.000008", "0.00004", "0.0000004", "0.00001"],
+  ["gpt-6.3-astra", 1050000, "0.000008", "0.00004", "0.0000004", "0.00001"],
+  ["ergo-1.0", 1048576, "0.000001", "0.000003", "0.00000003", "0.00000125"],
   ["zai-org/glm-5.2", 262144, "0.0000014", "0.0000044", "0.00000026", null],
   ["zai-org/glm-5.3", 1000000, "0.0000014", "0.0000044", "0.00000014", null],
   ["zai-org/glm-5.3-flash", 1000000, "0.00000015", "0.0000005", "0.00000003", null],
@@ -202,9 +210,10 @@ const nameOf = (id, given) => NAMES[id] ?? (given && given !== id ? given : id)
 // ---- reasoning levels --------------------------------------------------------
 
 // Every ladder here is what the gateway accepted, model by model — never
-// Desktop's catalog nor the listing's own `reasoning.efforts`, which both offer
-// `max` to GPT models that answer "does not support 'max'". `ultracode` and
-// Kimi's `ultra` are not gateway depths and are on none of them.
+// Desktop's catalog, which offers `max` to GPT models that answer "does not
+// support 'max'". The listing's own `reasoning.efforts` is read where it has
+// one (levelsFrom), with that `max` taken back out. `ultracode` and Kimi's
+// `ultra` are not gateway depths and are on none of them.
 const STANDARD = ["low", "medium", "high"]
 const THROUGH_MAX = [...STANDARD, "xhigh", "max"]
 const THROUGH_XHIGH = [...STANDARD, "xhigh"]
@@ -235,6 +244,12 @@ const LADDERS = [
   ["gpt-6-luna", NONE_THROUGH_XHIGH],
   ["gpt-6.1-sol", THROUGH_XHIGH],
   ["gpt-6.2", THROUGH_XHIGH],
+  // read off the listing where it describes one; these are the offline answers
+  ["gpt-5.1", ["none", ...STANDARD], true],
+  ["gpt-6.3", THROUGH_XHIGH],
+  ["ergo-1.0", THROUGH_MAX],
+  ["gpt-4o", [], true],
+  ["gpt-4.1", [], true],
   // Claude: 4.5 and Sonnet 4.6 take the plain three; the rest go through max
   ["claude-opus-4-5", STANDARD, true],
   ["claude-opus-4", THROUGH_MAX],
@@ -272,6 +287,23 @@ function levelsOf(id) {
     }
   }
   return best ?? (id.startsWith("gpt-") ? STANDARD : [])
+}
+
+// levelsFrom is the ladder the listing itself describes, where it describes one:
+// the OpenAI, Anthropic and Amazon rows carry the efforts the model takes and
+// whether it can run with reasoning off. Two corrections on top of it, both
+// measured: an OpenAI row lists `max` and the gateway answers "does not support
+// 'max'" for every GPT model, and off is a level of its own only on the OpenAI
+// shapes, which take "none" as reasoning_effort — the Messages API refuses
+// "none" and reads no effort as off. A row that says nothing of its efforts
+// falls back to the table above.
+function levelsFrom(id, m, npm) {
+  const r = m?.reasoning
+  const efforts = (Array.isArray(r?.efforts) ? r.efforts : [])
+    .filter((e) => typeof e === "string" && e)
+    .filter((e) => !(e === "max" && id.startsWith("gpt-")))
+  if (!efforts.length) return levelsOf(id)
+  return r.can_disable === true && npm === NPM_CHAT ? ["none", ...efforts] : efforts
 }
 
 // ---- which shape a model is spoken to with -----------------------------------
@@ -394,14 +426,15 @@ const own = (provider, region) =>
 // A gateway model object as the plugin's own shape. Its prices are strings of
 // dollars per token; its api_shapes say which API it is served on.
 function fromGateway(id, m) {
+  const npm = npmOf(id, shapesOf(m))
   return {
     id,
     name: nameOf(id, m.name || m.display_name || m.slug),
     released: typeof m.release_date === "string" ? m.release_date : "",
     context: Number(m.context_window) || 0,
     vision: visionOf(id),
-    levels: levelsOf(id),
-    npm: npmOf(id, shapesOf(m)),
+    levels: levelsFrom(id, m, npm),
+    npm,
     input: price(m.pricing?.prompt),
     output: price(m.pricing?.completion),
     read: price(m.pricing?.cache_read ?? m.pricing?.input_cache_read),

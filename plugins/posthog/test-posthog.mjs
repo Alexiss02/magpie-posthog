@@ -16,7 +16,7 @@ assert.equal(config.provider.posthog.name, "PostHog")
 assert.equal(config.provider.posthog.npm, "@ai-sdk/openai-compatible")
 assert.equal(config.provider.posthog.api, "https://ai-gateway.us.posthog.com/v1")
 // the gateway's catalogue, minus the models Desktop's own app blocks
-assert.equal(Object.keys(config.provider.posthog.models).length, 31)
+assert.equal(Object.keys(config.provider.posthog.models).length, 35)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].limit.context, 1000000)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].api.npm, "@ai-sdk/anthropic")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].api.npm, "@ai-sdk/openai-compatible")
@@ -30,6 +30,11 @@ assert.equal(config.provider.posthog.models["moonshotai/kimi-k3.1-pro"].free, tr
 assert.equal(config.provider.posthog.models["zai-org/glm-5.3-flash"].free, true)
 assert.equal(config.provider.posthog.models["claude-opus-5"].free, false)
 assert.equal(config.provider.posthog.models["gpt-5.5"].free, false)
+// the models the listing gained, with the ladders it would give them
+assert.deepEqual(Object.keys(config.provider.posthog.models["gpt-5.1"].variants), ["none", "low", "medium", "high"])
+assert.deepEqual(Object.keys(config.provider.posthog.models["gpt-6.3-astra"].variants), ["low", "medium", "high", "xhigh"])
+assert.deepEqual(Object.keys(config.provider.posthog.models["ergo-1.0"].variants), ["low", "medium", "high", "xhigh", "max"])
+assert.deepEqual(Object.keys(config.provider.posthog.models["gpt-4o"].variants), [])
 // the models PostHog's own app blocks never list
 assert.equal(config.provider.posthog.models["gpt-5-mini"], undefined)
 assert.equal(config.provider.posthog.models["gpt-5.2"], undefined)
@@ -122,6 +127,23 @@ assert.equal(gpt.capabilities.temperature, false)
 // the gateway's release date is carried, and nothing where it gave none
 assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("claude-opus-5", { context_window: 1000000, release_date: "2026-10-01" })).release_date, "2026-10-01")
 assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.eu, I.fromGateway("zai-org/glm-5.2", { context_window: 262144 })).release_date, "")
+// the listing's own reasoning block is read where it has one: its efforts, off
+// as a level only on the OpenAI shapes, and the `max` an OpenAI row lists but
+// the gateway refuses on every GPT model
+const listed = (id, efforts, can_disable, shapes = ["openai-chat-completions"]) =>
+  Object.keys(
+    I.modelOf(
+      { id: "posthog" },
+      I.REGIONS.us,
+      I.fromGateway(id, { context_window: 1000000, api_shapes: shapes, reasoning: { efforts, can_disable } }),
+    ).variants,
+  )
+assert.deepEqual(listed("gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], false), ["low", "medium", "high", "xhigh"])
+assert.deepEqual(listed("gpt-5.1", ["low", "medium", "high"], true), ["none", "low", "medium", "high"])
+// the Messages API refuses "none", so a Claude row's can_disable adds no level
+assert.deepEqual(listed("claude-sonnet-5", ["low", "medium", "high", "xhigh", "max"], true, ["anthropic-messages"]), ["low", "medium", "high", "xhigh", "max"])
+// a row that describes nothing of its efforts falls back to the table
+assert.deepEqual(listed("zai-org/glm-5.2"), ["high", "max"])
 // Claude is served on the Messages API only, so magpie is told to speak that
 const claude = I.fromGateway("claude-opus-5", { context_window: 1000000, api_shapes: ["anthropic-messages"] })
 assert.equal(claude.npm, "@ai-sdk/anthropic")
@@ -222,7 +244,7 @@ assert.equal(I.costOf("gpt-6.1-sol", { prompt_tokens: 272000, prompt_tokens_deta
 assert.equal(I.costOf("gpt-6.1-sol", { prompt_tokens: 272001, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens: 0 }).toFixed(6), "1.088004")
 assert.equal(I.costOf("gpt-6.1-sol", { prompt_tokens: 300000, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens: 1000 }).toFixed(6), "1.215000")
 // and a model with no tier is priced flat however long the prompt
-assert.equal(I.costOf("gpt-5", { prompt_tokens: 1000000, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens: 0 }).toFixed(6), "1.250000")
+assert.equal(I.costOf("gpt-5.1", { prompt_tokens: 1000000, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens: 0 }).toFixed(6), "1.250000")
 
 // ---- the reply limit ----------------------------------------------------------
 // a client told the window asks for the whole window, and no model takes that
@@ -374,10 +396,10 @@ assert.equal(I.costOf("zai-org/glm-5.2", { prompt_tokens: 1000, prompt_tokens_de
 // 100 × 5e-6 + 900 × 5e-7 + 10 × 2.5e-5
 assert.equal(I.costOf("claude-opus-5", { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 10 }).toFixed(9), "0.001200000")
 // the Responses API counts the cache inside input_tokens, as chat completions
-// counts it inside prompt_tokens: 41 fresh + 6272 cached + 32 out on gpt-5
-assert.equal(I.costOf("gpt-5", { input_tokens: 6313, input_tokens_details: { cached_tokens: 6272 }, output_tokens: 32 }).toFixed(9), "0.001155250")
+// counts it inside prompt_tokens: 41 fresh + 6272 cached + 32 out on gpt-5.1
+assert.equal(I.costOf("gpt-5.1", { input_tokens: 6313, input_tokens_details: { cached_tokens: 6272 }, output_tokens: 32 }).toFixed(9), "0.001155250")
 // counting the cache twice would bill this as $0.0090 instead
-assert.notEqual(I.costOf("gpt-5", { input_tokens: 6313, input_tokens_details: { cached_tokens: 6272 }, output_tokens: 32 }).toFixed(9), "0.008995250")
+assert.notEqual(I.costOf("gpt-5.1", { input_tokens: 6313, input_tokens_details: { cached_tokens: 6272 }, output_tokens: 32 }).toFixed(9), "0.008995250")
 // a cache write is priced above a plain prompt token, and at the prompt's own price when unquoted
 assert.equal(I.costOf("claude-opus-5", { input_tokens: 0, cache_creation_input_tokens: 1000, output_tokens: 0 }).toFixed(9), "0.006250000")
 // a model nothing prices costs nothing rather than NaN
@@ -516,7 +538,7 @@ assert.equal(await I.signedIn(client, async () => ({ type: "oauth", refresh: "ph
 
 // ---- the hooks, without a sign-in --------------------------------------------
 const models = await hooks.provider.models({ id: "posthog" }, { auth: undefined })
-assert.equal(Object.keys(models).length, 31)
+assert.equal(Object.keys(models).length, 35)
 const anon = await hooks.auth.usage(async () => undefined)
 assert.equal(anon.error, "not signed in")
 assert.equal(hooks.auth.loader(async () => undefined) instanceof Promise, true)
