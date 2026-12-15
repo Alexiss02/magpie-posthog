@@ -804,6 +804,10 @@ async function gatewayFor(s, stale = false) {
     const skew = Math.min(MINT_MAX_SKEW_MS, Math.max(MINT_MIN_SKEW_MS, lifetime / 10))
     entry.value = value
     entry.refreshAt = value.expiresAt - skew
+    // a renewed bearer leaves the entry it minted under behind: its token is
+    // dead by the time the new one is minted, and nothing would ever read it
+    const now = Date.now()
+    for (const [k, e] of minted) if (k !== key && !e.inFlight && e.value && now > e.value.expiresAt + 60_000) minted.delete(k)
     return value
   })().finally(() => {
     entry.inFlight = null
@@ -1049,10 +1053,24 @@ async function readUsage(s) {
   return entry.inFlight
 }
 
-// modelIn is the model a request body names, "" when it names none.
+// modelIn is the model a request body names, "" when it names none. A body can
+// be most of a megabyte and this runs before every request under a ceiling, so
+// the root's `"model":"…"` is read off the text instead of the whole body being
+// parsed — a prompt's own quotes are escaped (`\"model\"`), which the pattern
+// cannot match. A key that is there but nested (last `{` before it is not the
+// opening one) takes the parse after all.
 const modelIn = (body) => {
+  if (typeof body !== "string") return ""
+  const m = /"model"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(body)
+  if (m && body.lastIndexOf("{", m.index) === body.indexOf("{")) {
+    try {
+      return JSON.parse(`"${m[1]}"`) ?? ""
+    } catch {
+      return m[1]
+    }
+  }
   try {
-    return JSON.parse(typeof body === "string" ? body : "")?.model ?? ""
+    return JSON.parse(body)?.model ?? ""
   } catch {
     return ""
   }

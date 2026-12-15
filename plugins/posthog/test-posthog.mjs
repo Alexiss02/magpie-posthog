@@ -402,6 +402,14 @@ assert.equal(I.costOf("gpt-5.1", { input_tokens: 6313, input_tokens_details: { c
 assert.notEqual(I.costOf("gpt-5.1", { input_tokens: 6313, input_tokens_details: { cached_tokens: 6272 }, output_tokens: 32 }).toFixed(9), "0.008995250")
 // a cache write is priced above a plain prompt token, and at the prompt's own price when unquoted
 assert.equal(I.costOf("claude-opus-5", { input_tokens: 0, cache_creation_input_tokens: 1000, output_tokens: 0 }).toFixed(9), "0.006250000")
+// the model a request body names is read off its head; a key that lives in a
+// nested object, or a prompt that quotes "model", still takes the parse
+assert.equal(I.modelIn('{"model":"zai-org/glm-5.2","messages":[{"role":"user","content":"hi"}]}'), "zai-org/glm-5.2")
+assert.equal(I.modelIn('{"messages":[{"role":"user","content":"say \\"model\\":\\"fake\\""}],"model":"claude-opus-5"}'), "claude-opus-5")
+assert.equal(I.modelIn('{"metadata":{"model":"nested"},"model":"claude-opus-5"}'), "claude-opus-5")
+assert.equal(I.modelIn('{"messages":[]}'), "")
+assert.equal(I.modelIn(undefined), "")
+assert.equal(I.modelIn("{broken"), "")
 // a model nothing prices costs nothing rather than NaN
 assert.equal(I.costOf("no-such-model", { prompt_tokens: 10, completion_tokens: 10 }), 0)
 assert.equal(I.costOf("zai-org/glm-5.2", null), 0)
@@ -680,6 +688,13 @@ try {
   // a 401 from the gateway mints once more and retries the request. The mint is
   // throttled per account (120 an hour), so the window is aged here rather than
   // waited out.
+  // an old bearer's mint left behind is dropped once its token has run out
+  I.minted.set("eu\n@current\nold-bearer", {
+    value: { token: "phe_old", expiresAt: Date.now() - 120_000 },
+    mintedAt: 0,
+    refreshAt: 0,
+    inFlight: null,
+  })
   let rejectOnce = true
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url)
@@ -714,6 +729,7 @@ try {
   })
   assert.equal(retried.status, 200)
   assert.equal(mintedAt, 2)
+  assert.equal(I.minted.has("eu\n@current\nold-bearer"), false)
   assert.equal(new Headers(sent.at(-1).headers).get("authorization"), "Bearer phe_2")
 
   // a second 401 inside the mint throttle's window cannot be replaced yet: 503
