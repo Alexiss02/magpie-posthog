@@ -119,11 +119,16 @@ assert.equal(m.capabilities.reasoning, true)
 // a model that takes a temperature says nothing of it, which keeps the caller's
 assert.equal(m.temperature, undefined)
 assert.equal(m.capabilities.temperature, true)
-// every GPT model refuses a temperature but its own default, so magpie is told
-// to leave it out instead of earning a 400 for it
+// the strict GPT families refuse a temperature but their own default, so magpie
+// is told to leave it out instead of earning a 400 for it; gpt-4o/gpt-5.1 take one
 const gpt = I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("gpt-6.2-sol", { context_window: 1000000, api_shapes: ["openai-chat-completions"] }))
 assert.equal(gpt.temperature, false)
 assert.equal(gpt.capabilities.temperature, false)
+const gpt4o = I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("gpt-4o", { context_window: 128000, api_shapes: ["openai-chat-completions"] }))
+assert.equal(gpt4o.temperature, undefined)
+assert.equal(gpt4o.capabilities.temperature, true)
+const gpt51 = I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("gpt-5.1", { context_window: 400000, api_shapes: ["openai-chat-completions"] }))
+assert.equal(gpt51.temperature, undefined)
 // the gateway's release date is carried, and nothing where it gave none
 assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.us, I.fromGateway("claude-opus-5", { context_window: 1000000, release_date: "2026-10-01" })).release_date, "2026-10-01")
 assert.equal(I.modelOf({ id: "posthog" }, I.REGIONS.eu, I.fromGateway("zai-org/glm-5.2", { context_window: 262144 })).release_date, "")
@@ -312,6 +317,50 @@ assert.equal(I.repair(undefined, why("max_tokens", "x")), null)
 assert.equal(I.repair("not json", why("max_tokens", "x")), null)
 assert.equal(I.repair("{}", "not json"), null)
 assert.ok(I.REPAIRS >= 2)
+
+// ---- the body put in the shape its model takes, before it is sent -------------
+// the strict GPT families (gpt-5.5/5.6, gpt-6, plain gpt-5) rename max_tokens to
+// max_completion_tokens, drop stop and the sampling params, and keep temperature 1
+assert.deepEqual(
+  JSON.parse(I.shape(JSON.stringify({ model: "gpt-5", max_tokens: 64, temperature: 0.7, top_p: 0.9, stop: ["x"], messages: [] }), "gpt-5")),
+  { model: "gpt-5", max_completion_tokens: 64, temperature: 1, messages: [] },
+)
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "gpt-6.3-astra", max_tokens: 64, temperature: 0.3, top_p: 0.9, presence_penalty: 0.1, stop: ["x"] }), "gpt-6.3-astra")), { model: "gpt-6.3-astra", max_completion_tokens: 64, temperature: 1 })
+// a cap already given as max_completion_tokens is not overwritten by max_tokens
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "gpt-5", max_tokens: 8, max_completion_tokens: 16 }), "gpt-5")), { model: "gpt-5", max_completion_tokens: 16 })
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "gpt-5", max_tokens: 8 }), "gpt-5")), { model: "gpt-5", max_completion_tokens: 8 })
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "gpt-5", parallel_tool_calls: false, logprobs: true }), "gpt-5")), { model: "gpt-5", parallel_tool_calls: false })
+// parallel_tool_calls is valid whenever tools are sent: it is never taken out
+const withTools = JSON.stringify({ model: "gpt-6-sol", tools: [{ type: "function", function: { name: "f" } }], parallel_tool_calls: false })
+assert.equal(I.shape(withTools, "gpt-6-sol"), withTools)
+// gpt-5.1/5.2/5.4 take a temperature and top_p, refuse max_tokens and stop
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "gpt-5.4", max_tokens: 64, temperature: 0.3, top_p: 0.9, stop: ["x"] }), "gpt-5.4")), { model: "gpt-5.4", max_completion_tokens: 64, temperature: 0.3, top_p: 0.9 })
+// gpt-4o and gpt-4.1 take max_tokens, temperature, top_p and stop: nothing is touched
+const gpt4oBody = JSON.stringify({ model: "gpt-4o-2024-11-20", max_tokens: 64, temperature: 0.3, top_p: 0.9, stop: ["x"] })
+assert.equal(I.shape(gpt4oBody, "gpt-4o-2024-11-20"), gpt4oBody)
+// other models keep max_tokens and their own temperature: nothing is touched
+const glmBody = JSON.stringify({ model: "zai-org/glm-5.2", max_tokens: 64, temperature: 0.3, top_p: 0.9 })
+assert.equal(I.shape(glmBody, "zai-org/glm-5.2"), glmBody)
+// every model's reply cap is cut to the most any takes
+assert.deepEqual(JSON.parse(I.shape(JSON.stringify({ model: "zai-org/glm-5.2", max_tokens: 200000 }), "zai-org/glm-5.2")), { model: "zai-org/glm-5.2", max_tokens: I.MAX_REPLY })
+// a body already in shape comes back as the same string, so nothing is re-serialised
+const shaped = JSON.stringify({ model: "gpt-5", max_completion_tokens: 64, temperature: 1 })
+assert.equal(I.shape(shaped, "gpt-5"), shaped)
+assert.equal(I.shape(undefined, "gpt-5"), undefined)
+assert.equal(I.shape("not json", "gpt-5"), "not json")
+
+// ---- the listing narrowed to the pin, the free tier marked on it ---------------
+const row = (id, extra = {}) => ({ id, name: id, context_window: 1048576, pricing: { prompt: "0.000001", completion: "0.000002" }, api_shapes: ["openai-chat-completions"], ...extra })
+const rows = [row("zai-org/glm-5.2"), row("gemini-3.5-flash"), row("gpt-4o"), row("new/product-only")]
+const freePick = I.served(rows, { plan: "free", product: ["zai-org/glm-5.2", "gpt-4o"], allowed: ["zai-org/glm-5.2", "gpt-4o"] })
+assert.deepEqual(freePick.map((m) => m.id), ["zai-org/glm-5.2", "gpt-4o"])
+assert.equal(freePick[0].free, true)
+assert.equal(freePick[1].free, true)
+// a paid credential bills every model it calls: none is marked free
+assert.equal(I.served(rows, { plan: "paid", product: ["zai-org/glm-5.2"], allowed: ["zai-org/glm-5.2"] })[0].free, false)
+// a credential that names no allowed list falls back to the free tier for the mark
+assert.equal(I.served([row("zai-org/glm-5.2")], { plan: "free", product: ["zai-org/glm-5.2"], allowed: null })[0].free, true)
+assert.equal(I.served([row("gpt-4o")], { plan: "free", product: ["gpt-4o"], allowed: null })[0].free, false)
 
 // ---- the allowance ------------------------------------------------------------
 // the plan's credits, and no valve: burst and sustained are the retired

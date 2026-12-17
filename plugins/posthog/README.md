@@ -162,18 +162,27 @@ A level reaches the model under the key its API reads it from: the Messages API 
 take `reasoning_effort`, set from `reasoningEffort`. A level filed under the other key is dropped
 and the model thinks at its default, so the two are kept apart per model.
 
-**Parameters the GPT models refuse.** The gateway serves the GPT models on OpenAI's terms: they
-reject `max_tokens` (`Use 'max_completion_tokens' instead`), a `temperature` other than their one
-default, and `top_p`, `presence_penalty`, `frequency_penalty`, `stop`, `logprobs` and
-`parallel_tool_calls` outright. A client that speaks chat completions sends `max_tokens` and often a
-temperature, so the plugin mends the body when the gateway names the parameter — `max_tokens`
-becomes `max_completion_tokens` at the same value, a temperature takes the one value the message
-names, and the rest come out — and asks again, at most four times. A refusal that names no
-mendable parameter is shown as it came; a `reasoning_effort` refusal is never mended into another
-depth behind the caller's back. The one thing said up front is `temperature: false` on those models
-(magpie's own field, the Go side's `Provider.RejectsTemperature`), so a temperature is left out of the
-request rather than the plugin meeting a 400 for it; the mend is what answers a client that reaches
-the gateway another way.
+**Parameters the GPT models refuse, by family.** The gateway serves the GPT models on OpenAI's
+terms, and what they refuse differs by family (measured against the real gateway):
+
+| family | `max_tokens` | `temperature` | `top_p` / penalties / `logprobs` | `stop` |
+|---|---|---|---|---|
+| `gpt-4o`, `gpt-4o-2024-*`, `gpt-4.1` | taken | taken | taken | taken |
+| `gpt-5.1`, `gpt-5.2`, `gpt-5.4` | renamed to `max_completion_tokens` | taken | taken | refused |
+| `gpt-5.5`, `gpt-5.6-*`, `gpt-6*`, plain `gpt-5` (-mini) | renamed to `max_completion_tokens` | only 1 | refused | refused |
+
+`parallel_tool_calls` is taken whenever `tools` are sent (it is only invalid without them).
+
+The plugin puts a body in the shape its model takes **before sending it** (`shape`), so no round
+trip is spent on a 400: `max_tokens` becomes `max_completion_tokens` at the same value and `stop`
+goes on the gpt-5/gpt-6 families, and the strict families' `temperature` takes the one value they
+take and their sampling parameters go. `gpt-4o`/`gpt-4.1` and `gpt-5.1`/`5.2`/`5.4` are left as the
+caller sent them. A refusal still named after a send is mended once more (`repair`: rename, set the
+temperature named in the message, drop `parallel_tool_calls` when the gateway says it needs
+`tools`), at most four times; a `reasoning_effort` refusal is never mended into another depth behind
+the caller's back. `temperature: false` is told to magpie only on the strict families (magpie's own
+field, the Go side's `Provider.RejectsTemperature`), so a temperature is left out there and kept on
+`gpt-4o`/`gpt-5.1`.
 
 **Reply limits, and the cap a request may ask for.** The context window is what a prompt and its
 reply share, and every model here refuses a reply sized to the whole window once a prompt shares it:
@@ -260,7 +269,7 @@ lib/catalog.mjs        the static pin, prices and ladders; a model's shape (from
 lib/signin.mjs         the browser flow, the pasted token, renewal
 lib/gateway.mjs        the minted gateway token and its cache
 lib/allowance.mjs      prices, the spend meter, the usage card
-lib/request.mjs        the minted token on a request, body mends, refusals
+lib/request.mjs        the minted token on a request, the body shaped and mended, refusals
 ```
 
 ## Self-check

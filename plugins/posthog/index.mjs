@@ -33,12 +33,13 @@ import {
   PRODUCT_MODELS,
   fallbackModels,
   fromGateway,
-  levelsOf,
-  modelOf,
-  npmOf,
-  outputOf,
-  own,
-  variants,
+levelsOf,
+modelOf,
+npmOf,
+outputOf,
+own,
+served,
+variants,
 } from "./lib/catalog.mjs"
 import {
   CALLBACK_PORTS,
@@ -82,7 +83,7 @@ import {
   usageReads,
   usedOf,
 } from "./lib/allowance.mjs"
-import { REPAIRS, attempt, explained, guardCap, kept, modelIn, repair, retryShortly } from "./lib/request.mjs"
+import { REPAIRS, attempt, explained, guardCap, kept, modelIn, repair, retryShortly, shape } from "./lib/request.mjs"
 
 const ICON = "https://github.com/PostHog.png?size=96"
 
@@ -121,26 +122,9 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
         if (!res.ok) return own(provider, s.region)
         const env = await res.json().catch(() => null)
         const list = Array.isArray(env) ? env : env?.data ?? env?.models ?? []
-        const product = new Set(gw.product)
-        const allowed = gw.allowed === null ? null : new Set(gw.allowed)
-        const ms = []
-        for (const raw of list) {
-          const id = raw?.id
-          if (!id || raw.visibility === "hidden" || raw.supported_in_api === false) continue
-          const names = [id, raw.canonical, ...(Array.isArray(raw.aliases) ? raw.aliases : [])].filter(Boolean)
-          if (!names.some((n) => product.has(n))) continue
-          if (BLOCKED.has(String(id).toLowerCase())) continue
-          const m = fromGateway(id, raw)
-          if (!m.npm) continue // a shape magpie can't speak
-          remember(m)
-          // free means no cost to the allowance: a free credential calls exactly
-          // the tier, and a paid one bills every model it calls, the tier's
-          // included. FREE_TIER_MODELS is only the free plan's allow-list
-          // (desktop_gateway_token.plan_allowed_models), never an exemption.
-          m.free = gw.plan !== "paid" && (allowed ? names.some((n) => allowed.has(n)) : FREE_TIER.has(id))
-          ms.push(m)
-        }
+        const ms = served(list, gw)
         if (!ms.length) return own(provider, s.region)
+        for (const m of ms) remember(m)
         const region = { ...s.region, gateway: gw.gateway }
         return Object.fromEntries(ms.map((m) => [m.id, modelOf(provider, region, m)]))
       } catch {
@@ -179,9 +163,11 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
           const s = await signedIn(client, getAuth)
           if (!s) throw Object.assign(new Error("PostHog isn't signed in"), { signIn: "expired" })
           const cap = await guardCap(options, s)
-          // the model is read for its price alone, so the body is parsed only
-          // when a ceiling needs it
-          const model = cap === null ? "" : modelIn(held.body)
+          // the body is put in the shape its model takes before it is sent (a
+          // GPT model refuses max_tokens, a temperature other than 1 ...), and
+          // the model's price is what the reply is billed at
+          const model = modelIn(held.body)
+          held.body = shape(held.body, model)
           let out
           try {
             out = await attempt(input, init, s, held)
@@ -256,6 +242,8 @@ export const PostHogAuthPlugin = async ({ client }, options = {}) => ({
 export const _internal = {
   REPAIRS,
   repair,
+  shape,
+  served,
   REGIONS,
   SCOPES,
   PRODUCT_MODELS,

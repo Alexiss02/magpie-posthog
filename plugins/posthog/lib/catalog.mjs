@@ -260,10 +260,21 @@ export function npmOf(id, shapes) {
 // prompt_tokens inflated by the image.
 export const visionOf = (id) => /^(claude|gpt|gemini|zai-org\/glm|deepseek-ai\/|moonshotai\/)/.test(id)
 
-// takesTemperature: every GPT model refuses a temperature but its own default
-// ("does not support 0.7 with this model. Only the default (1) value is
-// supported"), so magpie is told to leave it out rather than earn a 400 for it.
-const takesTemperature = (id) => !id.startsWith("gpt-")
+// strictGpt: the GPT models that take only their own default temperature (1)
+// and refuse the sampling parameters beside it ("does not support 0.7 with this
+// model. Only the default (1) value is supported"): gpt-6*, gpt-5.5, gpt-5.6
+// and the plain gpt-5 (-mini). gpt-4o, gpt-4.1 and gpt-5.1/5.2/5.4 accept a
+// temperature and top_p like any other model — measured against the gateway.
+export const strictGpt = (id) => /^gpt-(?:6|5\.5|5\.6)/.test(id) || /^gpt-5(-|$)/.test(id)
+
+// noMaxTokens: the GPT families that refuse a reply cap named max_tokens ("Use
+// 'max_completion_tokens' instead") and a stop sequence: every gpt-5 and gpt-6
+// model. gpt-4o and gpt-4.1 take both.
+export const noMaxTokens = (id) => /^gpt-(?:5|6)/.test(id)
+
+// takesTemperature: magpie is told to leave a temperature out only on the
+// families that refuse one (Provider.RejectsTemperature), not on every GPT.
+const takesTemperature = (id) => !strictGpt(id)
 
 // ---- reply limits ------------------------------------------------------------
 
@@ -373,3 +384,29 @@ export const fallbackModels = (provider, region) =>
 // gets the plan's models.
 export const own = (provider, region) =>
   provider?.models && Object.keys(provider.models).length ? provider.models : fallbackModels(provider, region)
+
+// served narrows the gateway's listing to the models the account's product pin
+// serves, as Desktop's own session does: /v1/models itself is unfiltered (every
+// product's models), so the pin decides, and what the credential's allowed list
+// names (the free tier when it names none) is marked free.
+export function served(rows, gw) {
+  const product = new Set(gw.product)
+  const allowed = gw.allowed === null ? null : new Set(gw.allowed)
+  const ms = []
+  for (const raw of rows) {
+    const id = raw?.id
+    if (!id || raw.visibility === "hidden" || raw.supported_in_api === false) continue
+    const names = [id, raw.canonical, ...(Array.isArray(raw.aliases) ? raw.aliases : [])].filter(Boolean)
+    if (!names.some((n) => product.has(n))) continue
+    if (BLOCKED.has(String(id).toLowerCase())) continue
+    const m = fromGateway(id, raw)
+    if (!m.npm) continue // a shape magpie can't speak
+    // free means no cost to the allowance: a free credential calls exactly the
+    // tier, and a paid one bills every model it calls, the tier's included.
+    // FREE_TIER_MODELS is only the free plan's allow-list
+    // (desktop_gateway_token.plan_allowed_models), never an exemption.
+    m.free = gw.plan !== "paid" && (allowed ? names.some((n) => allowed.has(n)) : FREE_TIER.has(id))
+    ms.push(m)
+  }
+  return ms
+}

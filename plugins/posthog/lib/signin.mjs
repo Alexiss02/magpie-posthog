@@ -282,21 +282,22 @@ async function save(client, a, next) {
 // `ran` tells apart.
 export async function fresh(client, a) {
   if (!stale(a) || !refreshable(a)) return a
-  try {
-    if (typeof client?.auth?.lock === "function") {
-      let ran = false
-      const out = await client.auth.lock(ID, async (stored) => {
-        ran = true
-        if (stored?.refresh && stored.refresh !== a.refresh && stored.access) return merged(a, stored)
-        const next = await renew(a)
-        await save(client, a, next)
-        return next
-      })
-      if (ran) return out ?? a
-    }
+  // one renewal, once: holding the lock when there is one, and taking the
+  // sign-in another host saved meanwhile instead of spending the same refresh token
+  const flow = async (stored) => {
+    if (stored?.refresh && stored.refresh !== a.refresh && stored.access) return merged(a, stored)
     const next = await renew(a)
     await save(client, a, next)
     return next
+  }
+  try {
+    if (typeof client?.auth?.lock !== "function") return await flow(a)
+    let ran = false
+    const out = await client.auth.lock(ID, function (stored) {
+      ran = true
+      return flow(stored)
+    })
+    return ran ? out ?? a : await flow(a)
   } catch (e) {
     if (a.access) return a
     throw e
