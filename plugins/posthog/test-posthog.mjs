@@ -16,7 +16,7 @@ assert.equal(config.provider.posthog.name, "PostHog")
 assert.equal(config.provider.posthog.npm, "@ai-sdk/openai-compatible")
 assert.equal(config.provider.posthog.api, "https://ai-gateway.us.posthog.com/v1")
 // the gateway's catalogue, minus the models Desktop's own app blocks
-assert.equal(Object.keys(config.provider.posthog.models).length, 35)
+assert.equal(Object.keys(config.provider.posthog.models).length, 37)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].limit.context, 1000000)
 assert.equal(config.provider.posthog.models["claude-sonnet-5"].api.npm, "@ai-sdk/anthropic")
 assert.equal(config.provider.posthog.models["zai-org/glm-5.2"].api.npm, "@ai-sdk/openai-compatible")
@@ -546,7 +546,7 @@ assert.equal(await I.signedIn(client, async () => ({ type: "oauth", refresh: "ph
 
 // ---- the hooks, without a sign-in --------------------------------------------
 const models = await hooks.provider.models({ id: "posthog" }, { auth: undefined })
-assert.equal(Object.keys(models).length, 35)
+assert.equal(Object.keys(models).length, 37)
 const anon = await hooks.auth.usage(async () => undefined)
 assert.equal(anon.error, "not signed in")
 assert.equal(hooks.auth.loader(async () => undefined) instanceof Promise, true)
@@ -556,6 +556,43 @@ assert.equal(await hooks.auth.loader(async () => undefined).then((o) => o.baseUR
 const realFetch = globalThis.fetch
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+// ---- in-band renewal runs under magpie's lock, and keeps the account's record --
+{
+  let calls = 0
+  globalThis.fetch = async (url) => {
+    calls++
+    assert.equal(String(url), "https://us.posthog.com/oauth/token")
+    return json({ access_token: "pha_new", refresh_token: "phr_new", expires_in: 3600, scoped_teams: [608221], scoped_organizations: [1] })
+  }
+  const old = { type: "oauth", access: "pha_old", refresh: "phr_old", expires: Date.now() - 1000, region: "us", project: 608221 }
+  const written = []
+  // the stored sign-in another host already renewed: taken rather than spent again
+  const other = { ...old, access: "pha_other", refresh: "phr_other", expires: Date.now() + 3600e3 }
+  const locked = { auth: { lock: async (_opts, fn) => fn(other), set: async (o) => written.push(o.body) } }
+  const got = await I.fresh(locked, old)
+  assert.equal(got.access, "pha_other")
+  assert.equal(calls, 0)
+  assert.equal(written.length, 0)
+  // the stored one is stale too: the vendor is asked inside the lock, and what
+  // is saved keeps the account's stored shape (type "oauth", nothing replaced by
+  // the sign-in shape "success")
+  const locked2 = { auth: { lock: async (_opts, fn) => fn(old), set: async (o) => written.push(o.body) } }
+  const next = await I.fresh(locked2, old)
+  assert.equal(calls, 1)
+  assert.equal(next.access, "pha_new")
+  assert.equal(written.length, 1)
+  assert.equal(written[0].type, "oauth")
+  assert.equal(written[0].refresh, "phr_new")
+  assert.equal(written[0].project, 608221)
+  // an older magpie's lock is a stub that never runs fn: the renewal goes on without it
+  calls = 0
+  const stubby = { auth: { lock: async () => ({ data: undefined }), set: async (o) => written.push(o.body) } }
+  const again = await I.fresh(stubby, { ...old, refresh: "phr_old2" })
+  assert.equal(calls, 1)
+  assert.equal(again.access, "pha_new")
+  globalThis.fetch = realFetch
+}
 const gatewayModels = [
   {
     id: "zai-org/glm-5.2",

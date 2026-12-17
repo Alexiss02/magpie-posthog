@@ -37,6 +37,13 @@ the token mint accepts.
 to. It is used to mint gateway tokens; nothing is refreshed until you sign in in the browser, since
 a bare access token has no refresh token beside it.
 
+**Renewing.** magpie renews a browser sign-in through the plugin's `auth.refresh` hook, `refreshLead`
+(5 minutes) before it expires. A request that still finds the token due renews it in place under
+`client.auth.lock` — the renewal lock magpie's own renewal and other hosts take too — so a refresh
+token PostHog spends once is never spent twice, and what is saved keeps the account's stored record
+(`type: "oauth"`) rather than the sign-in shape. An older magpie whose `auth.lock` is a stub that
+never runs its callback simply skips the lock.
+
 The Desktop app's own session lives in `%APPDATA%\PostHog\posthog-code.db`, an AES-256-GCM blob
 keyed to this machine's id; the plugin does not read it. Use the browser sign-in instead.
 
@@ -244,6 +251,17 @@ instead of failing the turn: agent SDKs retry a 5xx and give up on a 401, and th
 seconds. The refusals it explains: credits used up, Desktop access not enabled for the project, a
 model that needs a paid plan (naming the free tier), a credential that isn't Desktop's, and the
 retired product.
+
+## Layout
+
+```
+index.mjs              the plugin: config, provider.models, auth (methods/loader/usage)
+lib/catalog.mjs        the static pin, prices and ladders; a model's shape (fromGateway, modelOf)
+lib/signin.mjs         the browser flow, the pasted token, renewal
+lib/gateway.mjs        the minted gateway token and its cache
+lib/allowance.mjs      prices, the spend meter, the usage card
+lib/request.mjs        the minted token on a request, body mends, refusals
+```
 
 ## Self-check
 
